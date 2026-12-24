@@ -114,6 +114,7 @@ fun HomeScreen(
     onGenerateAiInsight: () -> Unit,
     onTagMoods: () -> Unit = {},
     onOpenMonthlyReport: () -> Unit = {},
+    onSaveBucketAsPlaylist: (title: String, tracks: List<Track>) -> Unit = { _, _ -> },
     onPlayTracks: (List<Track>, Int) -> Unit,
     onToggleStar: (Track) -> Unit,
     onOpenAlbum: (Album) -> Unit,
@@ -392,73 +393,170 @@ fun HomeScreen(
             }
         }
 
-        // 3.5 Local AI Mood & Scene Slices (0-latency Room-cached mood tags)
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "情绪切片",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (taggedTrackCount > 0) "本地已打标 $taggedTrackCount 首 · 0 延迟" else "AI 离线情绪标签库",
-                        color = SaltTheme.colors.subText,
-                        fontSize = 11.sp,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(SaltTheme.colors.highlight.copy(alpha = 0.14f))
-                            .clickable(enabled = !isTaggingMoods) {
-                                if (preferences.hasDeepSeekConfigured) onTagMoods() else onOpenSettings()
-                            }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = if (isTaggingMoods) "AI 打标中..." else if (taggedTrackCount > 0) "继续打标" else "AI 打标",
-                            color = SaltTheme.colors.highlight,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
+        // 3.5 Scene Radio ("场景电台 · 按心情与场景一键开听")
+        if (preferences.showHomeMoodRadio) {
+            item {
+                val totalKnown = libraryState.tracks.size.coerceAtLeast(taggedTrackCount)
+                val progressFraction = if (totalKnown > 0) {
+                    (taggedTrackCount.toFloat() / totalKnown.toFloat()).coerceIn(0f, 1f)
+                } else 0f
 
-                if (moodTagBuckets.isNotEmpty()) {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        items(moodTagBuckets.entries.toList(), key = { "mood_${it.key}" }) { (tag, tracks) ->
-                            Row(
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "场景电台",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (taggedTrackCount > 0) {
+                                    "已智能归类 $taggedTrackCount / $totalKnown 首 · 曲库筛选也已联动"
+                                } else {
+                                    "按心情与场景一键开听 · 离线秒开"
+                                },
+                                color = SaltTheme.colors.subText,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(SaltTheme.colors.highlight.copy(alpha = 0.14f))
+                                .clickable(enabled = !isTaggingMoods) {
+                                    if (preferences.hasDeepSeekConfigured) onTagMoods() else onOpenSettings()
+                                }
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = when {
+                                    isTaggingMoods -> "归类中..."
+                                    taggedTrackCount == 0 -> "开始分类"
+                                    taggedTrackCount < totalKnown -> "继续分类 (+120)"
+                                    else -> "已完成"
+                                },
+                                color = SaltTheme.colors.highlight,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    if (moodTagBuckets.isEmpty()) {
+                        // Clear onboarding card explaining what AI categorization does and how to use it
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp)
+                                .clip(cardShape)
+                                .background(SaltTheme.colors.subBackground)
+                                .border(Dp.Hairline, SaltTheme.colors.stroke, cardShape)
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "让 AI 帮你的曲库自动分好场景电台",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp
+                            )
+                            Text(
+                                text = "点击「开始分类」后，DeepSeek 会把曲库按 深夜 / 通勤 / 治愈 / 专注 / 复古 / 器乐 / 高燃 归类并永久存在本地。之后首页可一键随机连播，曲库页也可直接按场景筛选。",
+                                color = SaltTheme.colors.subText,
+                                fontSize = 11.sp
+                            )
+                        }
+                    } else {
+                        // Subtle progress bar showing categorization coverage
+                        if (taggedTrackCount < totalKnown) {
+                            Box(
                                 modifier = Modifier
-                                    .clip(smallShape)
-                                    .background(SaltTheme.colors.subBackground)
-                                    .border(Dp.Hairline, SaltTheme.colors.stroke, smallShape)
-                                    .clickable { inspectedBucket = "情绪 · $tag" to tracks }
-                                    .padding(horizontal = 11.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp)
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(SaltTheme.colors.stroke)
                             ) {
-                                Text(
-                                    text = "# $tag",
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 13.sp,
-                                    color = SaltTheme.colors.text
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(progressFraction)
+                                        .height(3.dp)
+                                        .background(SaltTheme.colors.highlight)
                                 )
-                                Text(
-                                    text = "${tracks.size}",
-                                    fontSize = 11.sp,
-                                    color = SaltTheme.colors.highlight,
-                                    fontWeight = FontWeight.Bold
-                                )
+                            }
+                        }
+
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(moodTagBuckets.entries.toList(), key = { "mood_${it.key}" }) { (tag, tracks) ->
+                                val sampleCover = tracks.firstOrNull { !it.coverArtUrl.isNullOrBlank() }
+                                val moodEmoji = when (tag) {
+                                    "深夜" -> "🌙"
+                                    "通勤" -> "🚇"
+                                    "治愈" -> "🌿"
+                                    "专注" -> "☕"
+                                    "复古" -> "📼"
+                                    "器乐" -> "🎹"
+                                    "高燃" -> "⚡"
+                                    else -> "🎵"
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .width(172.dp)
+                                        .clip(cardShape)
+                                        .background(SaltTheme.colors.subBackground)
+                                        .border(Dp.Hairline, SaltTheme.colors.stroke, cardShape)
+                                        .clickable { inspectedBucket = "$moodEmoji $tag 电台" to tracks }
+                                        .padding(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    CoverArt(
+                                        url = sampleCover?.coverArtUrl,
+                                        cacheKey = sampleCover?.coverArtKey?.let { "cover:${sampleCover.sourceId}:$it" },
+                                        contentDescription = tag,
+                                        cornerRadius = 6.dp,
+                                        modifier = Modifier.size(40.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "$moodEmoji $tag",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${tracks.size} 首 · 点▶连播",
+                                            fontSize = 10.sp,
+                                            color = SaltTheme.colors.subText,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .background(SaltTheme.colors.highlight)
+                                            .clickable {
+                                                if (tracks.isNotEmpty()) onPlayTracks(tracks.shuffled(), 0)
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = "连播 $tag 电台",
+                                            tint = SaltTheme.colors.onHighlight,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -741,22 +839,42 @@ fun HomeScreen(
                         fontSize = 16.sp
                     )
                     if (tracks.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(SaltTheme.colors.highlight)
-                                .clickable {
-                                    onPlayTracks(tracks, 0)
-                                    inspectedBucket = null
-                                }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = "播放全部",
-                                color = SaltTheme.colors.onHighlight,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(SaltTheme.colors.background)
+                                    .border(Dp.Hairline, SaltTheme.colors.stroke, RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        onSaveBucketAsPlaylist(bucketTitle, tracks)
+                                        inspectedBucket = null
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = "存为歌单",
+                                    color = SaltTheme.colors.text,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(SaltTheme.colors.highlight)
+                                    .clickable {
+                                        onPlayTracks(tracks.shuffled(), 0)
+                                        inspectedBucket = null
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = "随机连播",
+                                    color = SaltTheme.colors.onHighlight,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
                 }

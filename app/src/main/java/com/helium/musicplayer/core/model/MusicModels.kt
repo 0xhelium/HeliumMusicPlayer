@@ -7,7 +7,24 @@ enum class SourceType(val displayLabel: String) {
     LOCAL("本地音乐"),
     NAVIDROME("Navidrome"),
     JELLYFIN("Jellyfin"),
-    WEBDAV("WebDAV")
+    WEBDAV("WebDAV"),
+    GOOGLE_DRIVE("Google Drive")
+}
+
+@Serializable
+enum class PlayerCoverStyle(val label: String, val subtitle: String) {
+    CLASSIC("经典方封", "干练微圆角封面 + 呼吸缩放"),
+    VINYL("黑胶唱片", "旋转黑胶沟槽 + 联动金属唱臂"),
+    IMMERSIVE("沉浸全屏", "全幅背景封面 + 底部迷你歌词"),
+    CD_CASE("实体 CD 盒", "透明书脊 + 侧出旋转光盘"),
+    LYRICS_FIRST("歌词优先", "顶部小封面 + 大幅羽化歌词")
+}
+
+@Serializable
+enum class LocalScanMode(val label: String) {
+    ALL("全部扫描"),
+    INCLUDE_ONLY("仅扫描指定目录"),
+    EXCLUDE("排除指定目录")
 }
 
 @Serializable
@@ -62,7 +79,13 @@ data class ServerConfig(
     val cellularMaxBitRateKbps: Int = 192, // Cellular bitrate cap; 0 = lossless raw
     val cellularFormat: String = "opus",
     val enabled: Boolean = true,
-    val useLegacyAuth: Boolean = false
+    val useLegacyAuth: Boolean = false,
+    // Google Drive OAuth2 fields (supports PKCE browser sign-in & direct Refresh Token)
+    val googleDriveFolderId: String = "",
+    val googleDriveFolderName: String = "",
+    val googleClientId: String = "",
+    val googleClientSecret: String = "",
+    val googleRefreshToken: String = ""
 )
 
 @Serializable
@@ -216,6 +239,13 @@ data class SleepTimerState(
     val remainingMs: Long = 0L
 )
 
+data class ArtistEnrichment(
+    val artistName: String,
+    val avatarUrl: String? = null,
+    val bio: String? = null,
+    val sourceName: String? = null
+)
+
 data class PlaybackUiState(
     val currentTrack: Track? = null,
     val queue: List<Track> = emptyList(),
@@ -224,6 +254,7 @@ data class PlaybackUiState(
     val isBuffering: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
+    val playbackSpeed: Float = 1.0f,
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val lyrics: Lyrics? = null,

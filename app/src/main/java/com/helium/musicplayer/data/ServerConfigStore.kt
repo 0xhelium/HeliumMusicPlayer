@@ -5,10 +5,13 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.helium.musicplayer.core.model.AppColorTheme
+import com.helium.musicplayer.core.model.LocalScanMode
+import com.helium.musicplayer.core.model.PlayerCoverStyle
 import com.helium.musicplayer.core.model.ReplayGainMode
 import com.helium.musicplayer.core.model.SavedPlaybackSnapshot
 import com.helium.musicplayer.core.model.ServerConfig
@@ -30,6 +33,8 @@ data class AppPreferences(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val colorTheme: AppColorTheme = AppColorTheme.WARM_SAND_OLIVE,
     val dynamicPlayerBackground: Boolean = true,
+    val playerCoverStyle: PlayerCoverStyle = PlayerCoverStyle.CLASSIC,
+    val playbackSpeed: Float = 1.0f,
     val replayGainMode: ReplayGainMode = ReplayGainMode.TRACK,
     val bluetoothLyricsEnabled: Boolean = false,
     val streamCacheLimitMb: Int = 1024,
@@ -41,7 +46,25 @@ data class AppPreferences(
     val autoplayEnabled: Boolean = true,
     val crossfadeDurationSec: Int = 0,
     val lyricAlignmentLeft: Boolean = false,
-    val searchHistory: List<String> = emptyList()
+    val searchHistory: List<String> = emptyList(),
+    val showHomeMoodRadio: Boolean = true,
+    // Public Metadata Enrichment settings
+    val metadataEnrichEnabled: Boolean = true,
+    val enrichCoversEnabled: Boolean = true,
+    val enrichLyricsEnabled: Boolean = true,
+    val enrichArtistInfoEnabled: Boolean = true,
+    val enrichUseLrclib: Boolean = true,
+    val enrichUseItunes: Boolean = true,
+    val enrichUseMusicBrainz: Boolean = true,
+    val enrichUseDeezer: Boolean = true,
+    val enrichUseWikipedia: Boolean = true,
+    val customLyricsApiUrl: String = "",
+    val lastFmApiKey: String = "",
+    // Local music folder scan settings
+    val localScanMode: LocalScanMode = LocalScanMode.ALL,
+    val localIncludedFolders: List<String> = emptyList(),
+    val localExcludedFolders: List<String> = emptyList(),
+    val localMinDurationSec: Int = 30
 ) {
     val hasDeepSeekConfigured: Boolean get() = deepSeekApiKey.isNotBlank()
 
@@ -67,6 +90,8 @@ class ServerConfigStore(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val COLOR_THEME = stringPreferencesKey("color_theme")
         val DYNAMIC_PLAYER_BG = booleanPreferencesKey("dynamic_player_bg")
+        val PLAYER_COVER_STYLE = stringPreferencesKey("player_cover_style")
+        val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
         val REPLAY_GAIN_MODE = stringPreferencesKey("replay_gain_mode")
         val BLUETOOTH_LYRICS = booleanPreferencesKey("bluetooth_lyrics")
         val STREAM_CACHE_LIMIT_MB = intPreferencesKey("stream_cache_limit_mb")
@@ -80,6 +105,24 @@ class ServerConfigStore(private val context: Context) {
         val CROSSFADE_DURATION_SEC = intPreferencesKey("crossfade_duration_sec")
         val LYRIC_ALIGNMENT_LEFT = booleanPreferencesKey("lyric_alignment_left")
         val SEARCH_HISTORY_JSON = stringPreferencesKey("search_history_json")
+        val SHOW_HOME_MOOD_RADIO = booleanPreferencesKey("show_home_mood_radio")
+
+        val METADATA_ENRICH_ENABLED = booleanPreferencesKey("metadata_enrich_enabled")
+        val ENRICH_COVERS_ENABLED = booleanPreferencesKey("enrich_covers_enabled")
+        val ENRICH_LYRICS_ENABLED = booleanPreferencesKey("enrich_lyrics_enabled")
+        val ENRICH_ARTIST_INFO_ENABLED = booleanPreferencesKey("enrich_artist_info_enabled")
+        val ENRICH_USE_LRCLIB = booleanPreferencesKey("enrich_use_lrclib")
+        val ENRICH_USE_ITUNES = booleanPreferencesKey("enrich_use_itunes")
+        val ENRICH_USE_MUSICBRAINZ = booleanPreferencesKey("enrich_use_musicbrainz")
+        val ENRICH_USE_DEEZER = booleanPreferencesKey("enrich_use_deezer")
+        val ENRICH_USE_WIKIPEDIA = booleanPreferencesKey("enrich_use_wikipedia")
+        val CUSTOM_LYRICS_API_URL = stringPreferencesKey("custom_lyrics_api_url")
+        val LASTFM_API_KEY = stringPreferencesKey("lastfm_api_key")
+
+        val LOCAL_SCAN_MODE = stringPreferencesKey("local_scan_mode")
+        val LOCAL_INCLUDED_FOLDERS_JSON = stringPreferencesKey("local_included_folders_json")
+        val LOCAL_EXCLUDED_FOLDERS_JSON = stringPreferencesKey("local_excluded_folders_json")
+        val LOCAL_MIN_DURATION_SEC = intPreferencesKey("local_min_duration_sec")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.heliumDataStore.data.map { prefs ->
@@ -90,12 +133,18 @@ class ServerConfigStore(private val context: Context) {
         val colorTheme = prefs[Keys.COLOR_THEME]?.let {
             runCatching { AppColorTheme.valueOf(it) }.getOrNull()
         } ?: AppColorTheme.WARM_SAND_OLIVE
+        val coverStyle = prefs[Keys.PLAYER_COVER_STYLE]?.let {
+            runCatching { PlayerCoverStyle.valueOf(it) }.getOrNull()
+        } ?: PlayerCoverStyle.CLASSIC
         val replayGainMode = prefs[Keys.REPLAY_GAIN_MODE]?.let {
             runCatching { ReplayGainMode.valueOf(it) }.getOrNull()
         } ?: ReplayGainMode.TRACK
-        val searchHistory = prefs[Keys.SEARCH_HISTORY_JSON]?.let { raw ->
-            runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
-        }.orEmpty()
+        val localScanMode = prefs[Keys.LOCAL_SCAN_MODE]?.let {
+            runCatching { LocalScanMode.valueOf(it) }.getOrNull()
+        } ?: LocalScanMode.ALL
+        val searchHistory = decodeStringList(prefs[Keys.SEARCH_HISTORY_JSON])
+        val includedFolders = decodeStringList(prefs[Keys.LOCAL_INCLUDED_FOLDERS_JSON])
+        val excludedFolders = decodeStringList(prefs[Keys.LOCAL_EXCLUDED_FOLDERS_JSON])
 
         AppPreferences(
             servers = servers,
@@ -104,6 +153,8 @@ class ServerConfigStore(private val context: Context) {
             themeMode = themeMode,
             colorTheme = colorTheme,
             dynamicPlayerBackground = prefs[Keys.DYNAMIC_PLAYER_BG] ?: true,
+            playerCoverStyle = coverStyle,
+            playbackSpeed = (prefs[Keys.PLAYBACK_SPEED] ?: 1.0f).coerceIn(0.5f, 2.0f),
             replayGainMode = replayGainMode,
             bluetoothLyricsEnabled = prefs[Keys.BLUETOOTH_LYRICS] ?: false,
             streamCacheLimitMb = prefs[Keys.STREAM_CACHE_LIMIT_MB] ?: 1024,
@@ -118,7 +169,23 @@ class ServerConfigStore(private val context: Context) {
             autoplayEnabled = prefs[Keys.AUTOPLAY_ENABLED] ?: true,
             crossfadeDurationSec = (prefs[Keys.CROSSFADE_DURATION_SEC] ?: 0).coerceIn(0, 8),
             lyricAlignmentLeft = prefs[Keys.LYRIC_ALIGNMENT_LEFT] ?: false,
-            searchHistory = searchHistory
+            searchHistory = searchHistory,
+            showHomeMoodRadio = prefs[Keys.SHOW_HOME_MOOD_RADIO] ?: true,
+            metadataEnrichEnabled = prefs[Keys.METADATA_ENRICH_ENABLED] ?: true,
+            enrichCoversEnabled = prefs[Keys.ENRICH_COVERS_ENABLED] ?: true,
+            enrichLyricsEnabled = prefs[Keys.ENRICH_LYRICS_ENABLED] ?: true,
+            enrichArtistInfoEnabled = prefs[Keys.ENRICH_ARTIST_INFO_ENABLED] ?: true,
+            enrichUseLrclib = prefs[Keys.ENRICH_USE_LRCLIB] ?: true,
+            enrichUseItunes = prefs[Keys.ENRICH_USE_ITUNES] ?: true,
+            enrichUseMusicBrainz = prefs[Keys.ENRICH_USE_MUSICBRAINZ] ?: true,
+            enrichUseDeezer = prefs[Keys.ENRICH_USE_DEEZER] ?: true,
+            enrichUseWikipedia = prefs[Keys.ENRICH_USE_WIKIPEDIA] ?: true,
+            customLyricsApiUrl = prefs[Keys.CUSTOM_LYRICS_API_URL].orEmpty(),
+            lastFmApiKey = prefs[Keys.LASTFM_API_KEY].orEmpty(),
+            localScanMode = localScanMode,
+            localIncludedFolders = includedFolders,
+            localExcludedFolders = excludedFolders,
+            localMinDurationSec = (prefs[Keys.LOCAL_MIN_DURATION_SEC] ?: 30).coerceIn(0, 300)
         )
     }
 
@@ -161,6 +228,14 @@ class ServerConfigStore(private val context: Context) {
         context.heliumDataStore.edit { it[Keys.DYNAMIC_PLAYER_BG] = enabled }
     }
 
+    suspend fun setPlayerCoverStyle(style: PlayerCoverStyle) {
+        context.heliumDataStore.edit { it[Keys.PLAYER_COVER_STYLE] = style.name }
+    }
+
+    suspend fun setPlaybackSpeed(speed: Float) {
+        context.heliumDataStore.edit { it[Keys.PLAYBACK_SPEED] = speed.coerceIn(0.5f, 2.0f) }
+    }
+
     suspend fun setReplayGainMode(mode: ReplayGainMode) {
         context.heliumDataStore.edit { it[Keys.REPLAY_GAIN_MODE] = mode.name }
     }
@@ -189,13 +264,63 @@ class ServerConfigStore(private val context: Context) {
         context.heliumDataStore.edit { it[Keys.LYRIC_ALIGNMENT_LEFT] = leftAligned }
     }
 
+    suspend fun setShowHomeMoodRadio(show: Boolean) {
+        context.heliumDataStore.edit { it[Keys.SHOW_HOME_MOOD_RADIO] = show }
+    }
+
+    suspend fun updateMetadataEnrichConfig(
+        enabled: Boolean? = null,
+        covers: Boolean? = null,
+        lyrics: Boolean? = null,
+        artistInfo: Boolean? = null,
+        useLrclib: Boolean? = null,
+        useItunes: Boolean? = null,
+        useMusicBrainz: Boolean? = null,
+        useDeezer: Boolean? = null,
+        useWikipedia: Boolean? = null,
+        customLyricsApiUrl: String? = null,
+        lastFmApiKey: String? = null
+    ) {
+        context.heliumDataStore.edit { prefs ->
+            enabled?.let { prefs[Keys.METADATA_ENRICH_ENABLED] = it }
+            covers?.let { prefs[Keys.ENRICH_COVERS_ENABLED] = it }
+            lyrics?.let { prefs[Keys.ENRICH_LYRICS_ENABLED] = it }
+            artistInfo?.let { prefs[Keys.ENRICH_ARTIST_INFO_ENABLED] = it }
+            useLrclib?.let { prefs[Keys.ENRICH_USE_LRCLIB] = it }
+            useItunes?.let { prefs[Keys.ENRICH_USE_ITUNES] = it }
+            useMusicBrainz?.let { prefs[Keys.ENRICH_USE_MUSICBRAINZ] = it }
+            useDeezer?.let { prefs[Keys.ENRICH_USE_DEEZER] = it }
+            useWikipedia?.let { prefs[Keys.ENRICH_USE_WIKIPEDIA] = it }
+            customLyricsApiUrl?.let { prefs[Keys.CUSTOM_LYRICS_API_URL] = it.trim() }
+            lastFmApiKey?.let { prefs[Keys.LASTFM_API_KEY] = it.trim() }
+        }
+    }
+
+    suspend fun setLocalScanMode(mode: LocalScanMode) {
+        context.heliumDataStore.edit { it[Keys.LOCAL_SCAN_MODE] = mode.name }
+    }
+
+    suspend fun setLocalIncludedFolders(folders: List<String>) {
+        context.heliumDataStore.edit {
+            it[Keys.LOCAL_INCLUDED_FOLDERS_JSON] = json.encodeToString(folders.distinct())
+        }
+    }
+
+    suspend fun setLocalExcludedFolders(folders: List<String>) {
+        context.heliumDataStore.edit {
+            it[Keys.LOCAL_EXCLUDED_FOLDERS_JSON] = json.encodeToString(folders.distinct())
+        }
+    }
+
+    suspend fun setLocalMinDurationSec(seconds: Int) {
+        context.heliumDataStore.edit { it[Keys.LOCAL_MIN_DURATION_SEC] = seconds.coerceIn(0, 300) }
+    }
+
     suspend fun recordSearchQuery(query: String) {
         val trimmed = query.trim()
         if (trimmed.length < 2) return
         context.heliumDataStore.edit { prefs ->
-            val current = prefs[Keys.SEARCH_HISTORY_JSON]?.let { raw ->
-                runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
-            }.orEmpty()
+            val current = decodeStringList(prefs[Keys.SEARCH_HISTORY_JSON])
             val updated = (listOf(trimmed) + current.filterNot { it.equals(trimmed, ignoreCase = true) }).take(12)
             prefs[Keys.SEARCH_HISTORY_JSON] = json.encodeToString(updated)
         }
@@ -203,9 +328,7 @@ class ServerConfigStore(private val context: Context) {
 
     suspend fun removeSearchQuery(query: String) {
         context.heliumDataStore.edit { prefs ->
-            val current = prefs[Keys.SEARCH_HISTORY_JSON]?.let { raw ->
-                runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
-            }.orEmpty()
+            val current = decodeStringList(prefs[Keys.SEARCH_HISTORY_JSON])
             prefs[Keys.SEARCH_HISTORY_JSON] = json.encodeToString(current.filterNot { it == query })
         }
     }
@@ -248,6 +371,12 @@ class ServerConfigStore(private val context: Context) {
     private fun decodeServers(raw: String?): List<ServerConfig> {
         if (raw.isNullOrBlank()) return emptyList()
         return runCatching { json.decodeFromString<List<ServerConfig>>(raw) }
+            .getOrDefault(emptyList())
+    }
+
+    private fun decodeStringList(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching { json.decodeFromString<List<String>>(raw) }
             .getOrDefault(emptyList())
     }
 }

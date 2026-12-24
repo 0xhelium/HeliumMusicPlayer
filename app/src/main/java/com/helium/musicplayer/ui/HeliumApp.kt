@@ -313,8 +313,14 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     onToggleLocalEnabled = { viewModel.setLocalEnabled(it) },
                                     onRequestLocalPermission = { requestPermissions() },
                                     onRescanLocal = { viewModel.refreshLibrary(clearLocalCache = true) },
+                                    onDiscoverLocalFolders = { viewModel.discoverLocalAudioFolders() },
+                                    onSelectLocalScanMode = { viewModel.setLocalScanMode(it) },
+                                    onUpdateLocalIncludedFolders = { viewModel.setLocalIncludedFolders(it) },
+                                    onUpdateLocalExcludedFolders = { viewModel.setLocalExcludedFolders(it) },
+                                    onSelectLocalMinDurationSec = { viewModel.setLocalMinDurationSec(it) },
                                     onSelectThemeMode = { viewModel.setThemeMode(it) },
                                     onSelectColorTheme = { viewModel.setColorTheme(it) },
+                                    onSelectCoverStyle = { viewModel.setPlayerCoverStyle(it) },
                                     onToggleDynamicPlayerBg = { viewModel.setDynamicPlayerBackground(it) },
                                     onSelectReplayGainMode = { viewModel.setReplayGainMode(it) },
                                     onToggleBluetoothLyrics = { viewModel.setBluetoothLyricsEnabled(it) },
@@ -322,6 +328,24 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     onToggleAutoplay = { viewModel.setAutoplayEnabled(it) },
                                     onSelectCrossfadeSec = { viewModel.setCrossfadeDurationSec(it) },
                                     onToggleLyricAlignmentLeft = { viewModel.setLyricAlignmentLeft(it) },
+                                    onToggleShowHomeMoodRadio = { viewModel.setShowHomeMoodRadio(it) },
+                                    onClearMoodTags = { viewModel.clearMoodTags() },
+                                    onUpdateMetadataEnrich = { en, cov, lyr, art, lrc, itu, mb, dz, wk, customLrc, lfm ->
+                                        viewModel.updateMetadataEnrichConfig(
+                                            enabled = en,
+                                            covers = cov,
+                                            lyrics = lyr,
+                                            artistInfo = art,
+                                            useLrclib = lrc,
+                                            useItunes = itu,
+                                            useMusicBrainz = mb,
+                                            useDeezer = dz,
+                                            useWikipedia = wk,
+                                            customLyricsApiUrl = customLrc,
+                                            lastFmApiKey = lfm
+                                        )
+                                    },
+                                    onClearMetadataEnrichCache = { viewModel.clearMetadataEnrichCache() },
                                     onSelectCacheLimitMb = { viewModel.setStreamCacheLimitMb(it) },
                                     onClearStreamCache = { viewModel.clearStreamCache() },
                                     onClearCoverCache = { viewModel.clearCoverCache() },
@@ -358,7 +382,8 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     onOpenAlbum = { album ->
                                         viewModel.openAlbum(album)
                                         pushRoute(SubRoute.AlbumDetail)
-                                    }
+                                    },
+                                    onRefreshArtistInfo = { viewModel.refreshCurrentArtistInfo() }
                                 )
 
                                 SubRoute.PlaylistDetail -> PlaylistDetailScreen(
@@ -383,6 +408,12 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     existingServer = route.server,
                                     onBack = { popRoute() },
                                     onTestConnection = { cfg -> viewModel.testServerConnection(cfg) },
+                                    onExchangeGoogleAuthCode = { cid, csec, code ->
+                                        viewModel.exchangeGoogleDriveAuthCode(cid, csec, code)
+                                    },
+                                    onListGoogleDriveFolders = { cid, csec, rt, parentId ->
+                                        viewModel.listGoogleDriveFolders(cid, csec, rt, parentId)
+                                    },
                                     onSave = { cfg -> viewModel.saveServer(cfg) },
                                     onDelete = route.server?.let { srv ->
                                         { viewModel.deleteServer(srv.id) }
@@ -419,6 +450,9 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                         onGenerateAiInsight = { viewModel.generateAiListeningInsight() },
                                         onTagMoods = { viewModel.tagLibraryMoodsWithAi() },
                                         onOpenMonthlyReport = { showMonthlyReport = true },
+                                        onSaveBucketAsPlaylist = { title, tracks ->
+                                            viewModel.saveBucketAsPlaylist(title, tracks)
+                                        },
                                         onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
                                         onToggleStar = { viewModel.toggleStarred(it) },
                                         onOpenAlbum = { album ->
@@ -439,10 +473,12 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     MainTab.LIBRARY -> LibraryScreen(
                                         preferences = preferences,
                                         libraryState = libraryState,
+                                        moodTagBuckets = moodTagBuckets,
                                         currentTrackId = playbackState.currentTrack?.id,
                                         activeDownloads = activeDownloads,
                                         writablePlaylistSources = viewModel.getWritablePlaylistSources(),
                                         hasLocalAudioPermission = hasLocalAudioPermission,
+                                        onOpenSearch = { pushRoute(SubRoute.Search) },
                                         onRequestLocalPermission = { requestPermissions() },
                                         onRefresh = { viewModel.refreshLibrary(clearLocalCache = true) },
                                         onLoadMoreTracks = { viewModel.loadMoreTracks() },
@@ -481,6 +517,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                         playlists = libraryState.playlists,
                                         writableSources = viewModel.getWritablePlaylistSources(),
                                         hasDeepSeekConfigured = preferences.hasDeepSeekConfigured,
+                                        onOpenSearch = { pushRoute(SubRoute.Search) },
                                         onOpenPlaylist = { playlist ->
                                             viewModel.openPlaylist(playlist)
                                             pushRoute(SubRoute.PlaylistDetail)
@@ -592,7 +629,11 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                 NowPlayingScreen(
                     playbackState = playbackState,
                     dynamicBackgroundEnabled = preferences.dynamicPlayerBackground,
+                    coverStyle = preferences.playerCoverStyle,
                     lyricAlignmentLeft = preferences.lyricAlignmentLeft,
+                    onSelectCoverStyle = { viewModel.setPlayerCoverStyle(it) },
+                    onSelectPlaybackSpeed = { viewModel.setPlaybackSpeed(it) },
+                    onRematchMetadata = { viewModel.rematchCurrentTrackMetadata() },
                     onToggleLyricAlignment = {
                         viewModel.setLyricAlignmentLeft(!preferences.lyricAlignmentLeft)
                     },

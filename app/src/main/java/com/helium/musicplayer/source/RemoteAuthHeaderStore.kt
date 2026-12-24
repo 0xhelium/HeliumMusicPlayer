@@ -11,6 +11,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class RemoteAuthHeaderStore {
     private val hostHeaders = ConcurrentHashMap<String, String>()
+    private val dynamicProviders = ConcurrentHashMap<String, () -> String?>()
 
     fun registerBasicAuth(baseUrl: String, username: String, password: String) {
         val normalized = normalizeOriginPrefix(baseUrl)
@@ -26,11 +27,23 @@ class RemoteAuthHeaderStore {
         }
     }
 
+    fun registerDynamicHeader(urlPrefix: String, provider: () -> String?) {
+        val normalized = normalizeOriginPrefix(urlPrefix)
+        if (normalized.isNotEmpty()) {
+            dynamicProviders[normalized] = provider
+        }
+    }
+
     fun clear() {
         hostHeaders.clear()
+        dynamicProviders.clear()
     }
 
     fun findHeaderForUrl(url: String): String? {
+        dynamicProviders.entries.firstOrNull { (prefix, _) ->
+            url.startsWith(prefix, ignoreCase = true)
+        }?.value?.invoke()?.takeIf { it.isNotBlank() }?.let { return it }
+
         return hostHeaders.entries.firstOrNull { (prefix, _) ->
             url.startsWith(prefix, ignoreCase = true)
         }?.value
