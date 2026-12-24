@@ -28,6 +28,20 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        getByName("debug") {
+            val customDebugKeystore = providers.gradleProperty("helium.debugKeystore")
+                .orElse(providers.environmentVariable("HELIUM_DEBUG_KEYSTORE"))
+                .orNull
+            if (!customDebugKeystore.isNullOrBlank()) {
+                storeFile = file(customDebugKeystore)
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
