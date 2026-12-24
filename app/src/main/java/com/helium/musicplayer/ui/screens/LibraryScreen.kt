@@ -269,6 +269,7 @@ fun LibraryScreen(
                 when (libraryState.selectedTab) {
                     LibraryTab.TRACKS -> TracksListContent(
                         tracks = libraryState.tracks,
+                        totalCount = libraryState.displayTrackCount,
                         currentTrackId = currentTrackId,
                         activeDownloads = activeDownloads,
                         hasMore = libraryState.hasMoreTracks,
@@ -312,6 +313,7 @@ fun LibraryScreen(
 
                     LibraryTab.STARRED -> TracksListContent(
                         tracks = libraryState.starredTracks,
+                        totalCount = libraryState.starredTracks.size,
                         currentTrackId = currentTrackId,
                         activeDownloads = activeDownloads,
                         hasMore = false,
@@ -338,6 +340,7 @@ fun LibraryScreen(
 @Composable
 private fun TracksListContent(
     tracks: List<Track>,
+    totalCount: Int,
     currentTrackId: String?,
     activeDownloads: Map<String, Float>,
     hasMore: Boolean,
@@ -377,13 +380,17 @@ private fun TracksListContent(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "已加载 ${tracks.size} 首歌曲",
+                    text = if (totalCount > tracks.size) {
+                        "已加载 ${tracks.size} / 共 $totalCount 首歌曲"
+                    } else {
+                        "共 ${tracks.size} 首歌曲"
+                    },
                     color = SaltTheme.colors.subText,
                     style = SaltTheme.textStyles.sub
                 )
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(RoundedCornerShape(6.dp))
                         .background(SaltTheme.colors.highlight.copy(alpha = 0.12f))
                         .clickable { onPlayTracks(tracks.shuffled(), 0) }
                         .padding(horizontal = 12.dp, vertical = 6.dp),

@@ -56,6 +56,19 @@ class LocalMusicSource(
         }
     }
 
+    override suspend fun getLibraryCounts(): Result<com.helium.musicplayer.core.model.LibraryCounts?> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val all = ensureTracks()
+                com.helium.musicplayer.core.model.LibraryCounts(
+                    tracks = all.size,
+                    albums = all.map { it.albumId ?: it.album }.distinct().size,
+                    artists = all.map { it.artistId ?: it.artist }.distinct().size,
+                    playlists = 0
+                )
+            }
+        }
+
     override suspend fun getTracks(limit: Int, offset: Int): Result<List<Track>> =
         withContext(Dispatchers.IO) {
             runCatching {

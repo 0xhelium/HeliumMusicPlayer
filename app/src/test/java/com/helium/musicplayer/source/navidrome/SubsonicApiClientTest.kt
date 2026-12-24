@@ -219,4 +219,29 @@ class SubsonicApiClientTest {
         assertTrue(server.takeRequest().path!!.contains("/rest/updatePlaylist.view"))
         assertTrue(server.takeRequest().path!!.contains("/rest/deletePlaylist.view"))
     }
+
+    @Test
+    fun `getLibraryCounts fetches exact Navidrome track, album, artist, and playlist totals`() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """{"subsonic-response":{"status":"ok","scanStatus":{"scanning":false,"count":601,"folderCount":213}}}"""
+            )
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """{"subsonic-response":{"status":"ok","artists":{"index":[{"name":"J","artist":[{"id":"a1","name":"Jay","albumCount":15},{"id":"a2","name":"JJ","albumCount":10}]}]}}}"""
+            )
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"p1","name":"Favs","songCount":30}]}}}"""
+            )
+        )
+
+        val counts = source.getLibraryCounts().getOrThrow()!!
+        assertEquals(601, counts.tracks)
+        assertEquals(25, counts.albums)
+        assertEquals(2, counts.artists)
+        assertEquals(1, counts.playlists)
+    }
 }

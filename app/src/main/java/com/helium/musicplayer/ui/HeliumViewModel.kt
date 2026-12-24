@@ -52,6 +52,10 @@ data class LibraryUiState(
     val artists: List<Artist> = emptyList(),
     val playlists: List<Playlist> = emptyList(),
     val starredTracks: List<Track> = emptyList(),
+    val totalTrackCount: Int = 0,
+    val totalAlbumCount: Int = 0,
+    val totalArtistCount: Int = 0,
+    val totalPlaylistCount: Int = 0,
     val isLoading: Boolean = false,
     val isLoadingMoreTracks: Boolean = false,
     val isLoadingMoreAlbums: Boolean = false,
@@ -60,7 +64,12 @@ data class LibraryUiState(
     val tracksOffset: Int = 0,
     val albumsOffset: Int = 0,
     val errors: List<String> = emptyList()
-)
+) {
+    val displayTrackCount: Int get() = maxOf(totalTrackCount, tracks.size)
+    val displayAlbumCount: Int get() = maxOf(totalAlbumCount, albums.size)
+    val displayArtistCount: Int get() = maxOf(totalArtistCount, artists.size)
+    val displayPlaylistCount: Int get() = maxOf(totalPlaylistCount, playlists.size)
+}
 
 data class SearchUiState(
     val query: String = "",
@@ -275,7 +284,11 @@ class HeliumViewModel(
                         albums = cached.albums,
                         artists = cached.artists,
                         playlists = cached.playlists,
-                        starredTracks = cached.starredTracks
+                        starredTracks = cached.starredTracks,
+                        totalTrackCount = maxOf(it.totalTrackCount, cached.totalTrackCount),
+                        totalAlbumCount = maxOf(it.totalAlbumCount, cached.totalAlbumCount),
+                        totalArtistCount = maxOf(it.totalArtistCount, cached.totalArtistCount),
+                        totalPlaylistCount = maxOf(it.totalPlaylistCount, cached.totalPlaylistCount)
                     )
                 }
             }
@@ -294,13 +307,21 @@ class HeliumViewModel(
                 sourceFilter = prefs.selectedSourceFilter,
                 albumListType = albumListType
             )
+            val loadedTracks = snapshot.tracks.ifEmpty { cached?.tracks.orEmpty() }
+            val loadedAlbums = snapshot.albums.ifEmpty { cached?.albums.orEmpty() }
+            val loadedArtists = snapshot.artists.ifEmpty { cached?.artists.orEmpty() }
+            val loadedPlaylists = snapshot.playlists.ifEmpty { cached?.playlists.orEmpty() }
             _libraryState.update {
                 it.copy(
-                    tracks = snapshot.tracks.ifEmpty { cached?.tracks.orEmpty() },
-                    albums = snapshot.albums.ifEmpty { cached?.albums.orEmpty() },
-                    artists = snapshot.artists.ifEmpty { cached?.artists.orEmpty() },
-                    playlists = snapshot.playlists.ifEmpty { cached?.playlists.orEmpty() },
+                    tracks = loadedTracks,
+                    albums = loadedAlbums,
+                    artists = loadedArtists,
+                    playlists = loadedPlaylists,
                     starredTracks = snapshot.starredTracks,
+                    totalTrackCount = maxOf(snapshot.totalTrackCount, loadedTracks.size),
+                    totalAlbumCount = maxOf(snapshot.totalAlbumCount, loadedAlbums.size),
+                    totalArtistCount = maxOf(snapshot.totalArtistCount, loadedArtists.size),
+                    totalPlaylistCount = maxOf(snapshot.totalPlaylistCount, loadedPlaylists.size),
                     isLoading = false,
                     hasMoreTracks = snapshot.hasMoreTracks,
                     hasMoreAlbums = snapshot.hasMoreAlbums,
@@ -308,6 +329,35 @@ class HeliumViewModel(
                     albumsOffset = LibraryRepository.ALBUM_PAGE_SIZE,
                     errors = snapshot.errors
                 )
+            }
+
+            // 3. Quietly fetch remaining pages in background (up to 5000 tracks) so Home mixes & rediscovery cover full library
+            if (snapshot.hasMoreTracks && loadedTracks.isNotEmpty()) {
+                var offset = LibraryRepository.TRACK_PAGE_SIZE
+                val maxAutoSync = 5000
+                while (offset < maxAutoSync) {
+                    val (nextBatch, more) = libraryRepository.loadMoreTracks(
+                        servers = prefs.servers,
+                        localEnabled = prefs.localEnabled,
+                        sourceFilter = prefs.selectedSourceFilter,
+                        offset = offset
+                    )
+                    if (nextBatch.isEmpty()) {
+                        _libraryState.update { it.copy(hasMoreTracks = false) }
+                        break
+                    }
+                    offset += LibraryRepository.TRACK_PAGE_SIZE
+                    _libraryState.update { state ->
+                        val merged = (state.tracks + nextBatch).distinctBy { it.id }
+                        state.copy(
+                            tracks = merged,
+                            totalTrackCount = maxOf(state.totalTrackCount, merged.size),
+                            hasMoreTracks = more,
+                            tracksOffset = offset
+                        )
+                    }
+                    if (!more) break
+                }
             }
         }
     }
