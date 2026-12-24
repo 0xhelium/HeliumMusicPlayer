@@ -516,6 +516,7 @@ private fun AlbumsGridContent(
                 ) {
                     CoverArt(
                         url = album.coverArtUrl,
+                        cacheKey = album.coverArtKey?.let { "cover:${album.sourceId}:$it" },
                         contentDescription = album.title,
                         cornerRadius = 10.dp,
                         isAlbumPlaceholder = true,

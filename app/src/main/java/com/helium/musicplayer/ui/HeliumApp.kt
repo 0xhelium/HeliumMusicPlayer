@@ -88,6 +88,8 @@ fun HeliumApp(viewModel: HeliumViewModel) {
     val offlineTracks by viewModel.offlineTracks.collectAsStateWithLifecycle()
     val activeDownloads by viewModel.activeDownloads.collectAsStateWithLifecycle()
     val streamCacheSizeBytes by viewModel.streamCacheSizeBytes.collectAsStateWithLifecycle()
+    val coverCacheSizeBytes by viewModel.coverCacheSizeBytes.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
 
     var currentTab by rememberSaveable { mutableStateOf(MainTab.LIBRARY) }
@@ -300,6 +302,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                 preferences = preferences,
                                 hasLocalAudioPermission = hasLocalAudioPermission,
                                 streamCacheSizeBytes = streamCacheSizeBytes,
+                                coverCacheSizeBytes = coverCacheSizeBytes,
                                 offlineTracks = offlineTracks,
                                 onAddServer = { pushRoute(SubRoute.ServerEditor(null)) },
                                 onEditServer = { server -> pushRoute(SubRoute.ServerEditor(server)) },
@@ -313,7 +316,10 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                 onToggleBluetoothLyrics = { viewModel.setBluetoothLyricsEnabled(it) },
                                 onSelectCacheLimitMb = { viewModel.setStreamCacheLimitMb(it) },
                                 onClearStreamCache = { viewModel.clearStreamCache() },
-                                onClearAllOffline = { viewModel.clearAllOfflineDownloads() }
+                                onClearCoverCache = { viewModel.clearCoverCache() },
+                                onClearAllOffline = { viewModel.clearAllOfflineDownloads() },
+                                updateState = updateState,
+                                onCheckForUpdates = { viewModel.checkForUpdates(manual = true) }
                             )
                         }
                     }
@@ -431,6 +437,92 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                 onSelectPlaylist = { pl -> viewModel.addTrackToPlaylist(pl, track) },
                 onCreateAndAdd = { name -> viewModel.createPlaylist(track.sourceId, name, track) },
                 onDismiss = { playlistPickerTrack = null }
+            )
+        }
+
+        val pendingUpdate = updateState.updateInfo
+        if (updateState.showDialog && pendingUpdate != null) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { if (!updateState.isDownloading) viewModel.dismissUpdateDialog() },
+                containerColor = SaltTheme.colors.subBackground,
+                title = {
+                    Text(
+                        text = "发现新版本 ${pendingUpdate.latestVersion}",
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                    )
+                },
+                text = {
+                    Column {
+                        Text(
+                            text = "当前版本：v${pendingUpdate.currentVersion}",
+                            color = SaltTheme.colors.subText,
+                            style = SaltTheme.textStyles.sub
+                        )
+                        if (pendingUpdate.apkSizeBytes > 0L) {
+                            Text(
+                                text = "安装包大小：${com.helium.musicplayer.ui.components.formatFileSize(pendingUpdate.apkSizeBytes)}",
+                                color = SaltTheme.colors.subText,
+                                style = SaltTheme.textStyles.sub
+                            )
+                        }
+                        androidx.compose.foundation.layout.Spacer(
+                            modifier = Modifier.padding(top = 8.dp)
+                        )
+                        Text(
+                            text = pendingUpdate.releaseNotes.take(600),
+                            color = SaltTheme.colors.text,
+                            style = SaltTheme.textStyles.sub
+                        )
+                        if (updateState.isDownloading) {
+                            androidx.compose.foundation.layout.Spacer(
+                                modifier = Modifier.padding(top = 12.dp)
+                            )
+                            androidx.compose.material3.LinearProgressIndicator(
+                                progress = { updateState.downloadProgress.coerceIn(0f, 1f) },
+                                color = SaltTheme.colors.highlight,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text(
+                                text = "正在下载安装包 ${(updateState.downloadProgress * 100).toInt()}%...",
+                                color = SaltTheme.colors.subText,
+                                style = SaltTheme.textStyles.sub
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(
+                        enabled = !updateState.isDownloading,
+                        onClick = {
+                            if (pendingUpdate.apkDownloadUrl != null) {
+                                viewModel.downloadAndInstallUpdate(context)
+                            } else {
+                                runCatching {
+                                    context.startActivity(
+                                        android.content.Intent(
+                                            android.content.Intent.ACTION_VIEW,
+                                            android.net.Uri.parse(pendingUpdate.releaseUrl)
+                                        )
+                                    )
+                                }
+                                viewModel.dismissUpdateDialog()
+                            }
+                        }
+                    ) {
+                        Text(
+                            text = if (pendingUpdate.apkDownloadUrl != null) "直接下载安装" else "前往 GitHub",
+                            color = SaltTheme.colors.highlight
+                        )
+                    }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(
+                        enabled = !updateState.isDownloading,
+                        onClick = { viewModel.dismissUpdateDialog() }
+                    ) {
+                        Text("稍后再说", color = SaltTheme.colors.subText)
+                    }
+                }
             )
         }
     }

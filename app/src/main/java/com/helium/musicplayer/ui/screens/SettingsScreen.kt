@@ -63,6 +63,7 @@ fun SettingsScreen(
     preferences: AppPreferences,
     hasLocalAudioPermission: Boolean,
     streamCacheSizeBytes: Long,
+    coverCacheSizeBytes: Long,
     offlineTracks: List<OfflineTrackEntity>,
     onAddServer: () -> Unit,
     onEditServer: (ServerConfig) -> Unit,
@@ -76,7 +77,10 @@ fun SettingsScreen(
     onToggleBluetoothLyrics: (Boolean) -> Unit,
     onSelectCacheLimitMb: (Int) -> Unit,
     onClearStreamCache: () -> Unit,
+    onClearCoverCache: () -> Unit,
     onClearAllOffline: () -> Unit,
+    updateState: com.helium.musicplayer.ui.UpdateUiState,
+    onCheckForUpdates: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -276,6 +280,14 @@ fun SettingsScreen(
             }
             ItemDivider()
             Item(
+                onClick = onClearCoverCache,
+                text = "清理封面图片缓存",
+                sub = "当前已缓存 ${formatFileSize(coverCacheSizeBytes)}（内存 + 256 MB 磁盘持久缓存，跨内外网复用）",
+                iconPainter = rememberVectorPainter(Icons.Rounded.DeleteSweep),
+                arrowType = ItemArrowType.None
+            )
+            ItemDivider()
+            Item(
                 onClick = onClearAllOffline,
                 text = "管理离线下载文件",
                 sub = "已离线保存 ${offlineTracks.size} 首歌曲 · 共 ${formatFileSize(offlineBytes)}（点击清空）",
@@ -313,6 +325,17 @@ fun SettingsScreen(
 
         ItemOuterTitle(text = "关于 Helium Music")
         RoundedColumn {
+            Item(
+                onClick = onCheckForUpdates,
+                text = if (updateState.isChecking) "正在检查更新..." else "检查更新（GitHub Release）",
+                sub = updateState.statusText
+                    ?: "当前版本 v${BuildConfig.VERSION_NAME}，点击检查最新版本",
+                tag = if (updateState.updateInfo?.hasUpdate == true) {
+                    updateState.updateInfo.latestVersion
+                } else null,
+                iconPainter = rememberVectorPainter(Icons.Rounded.Refresh)
+            )
+            ItemDivider()
             ItemValue(
                 text = "版本",
                 sub = "${BuildConfig.VERSION_NAME} (Android · 含桌面小组件与 Android Auto 支持)"

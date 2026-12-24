@@ -80,9 +80,11 @@ fun CoverArt(
     url: String?,
     contentDescription: String?,
     modifier: Modifier = Modifier,
+    cacheKey: String? = null,
     cornerRadius: Dp = 10.dp,
     isAlbumPlaceholder: Boolean = false
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val shape = RoundedCornerShape(cornerRadius)
     Box(
         modifier = modifier
@@ -98,8 +100,21 @@ fun CoverArt(
                 modifier = Modifier.size(26.dp)
             )
         } else {
+            val request = remember(url, cacheKey) {
+                coil.request.ImageRequest.Builder(context)
+                    .data(url)
+                    .apply {
+                        if (!cacheKey.isNullOrBlank()) {
+                            memoryCacheKey(cacheKey)
+                            diskCacheKey(cacheKey)
+                        }
+                    }
+                    .diskCachePolicy(coil.request.CachePolicy.ENABLED)
+                    .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
+                    .build()
+            }
             SubcomposeAsyncImage(
-                model = url,
+                model = request,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -229,6 +244,7 @@ fun TrackRow(
             Box(modifier = Modifier.size(46.dp)) {
                 CoverArt(
                     url = track.coverArtUrl,
+                    cacheKey = track.coverArtKey?.let { "cover:${track.sourceId}:$it" },
                     contentDescription = track.title,
                     cornerRadius = 8.dp,
                     modifier = Modifier.fillMaxSize()
@@ -484,6 +500,7 @@ fun MiniPlayerBar(
         ) {
             CoverArt(
                 url = track.coverArtUrl,
+                cacheKey = track.coverArtKey?.let { "cover:${track.sourceId}:$it" },
                 contentDescription = track.title,
                 cornerRadius = 8.dp,
                 modifier = Modifier.size(44.dp)

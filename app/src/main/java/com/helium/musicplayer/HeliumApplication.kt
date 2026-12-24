@@ -58,6 +58,24 @@ class AppContainer(context: Context) {
         offlineDownloadManager = offlineDownloadManager
     )
 
+    val coverCacheDir: java.io.File = appContext.cacheDir.resolve("cover_art_cache")
+
+    fun getCoverCacheSizeBytes(): Long = runCatching {
+        coverCacheDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    }.getOrDefault(0L)
+
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
+    fun clearCoverCache() {
+        runCatching {
+            coil.Coil.imageLoader(appContext).memoryCache?.clear()
+            coil.Coil.imageLoader(appContext).diskCache?.clear()
+            coverCacheDir.listFiles()?.forEach { it.deleteRecursively() }
+        }
+    }
+
+    val updateChecker: com.helium.musicplayer.update.GitHubUpdateChecker =
+        com.helium.musicplayer.update.GitHubUpdateChecker(httpClient = httpClient)
+
     val playbackController: PlaybackController = PlaybackController(
         context = appContext,
         libraryRepository = libraryRepository,
@@ -76,9 +94,13 @@ class HeliumApplication : Application(), ImageLoaderFactory {
         container = AppContainer(this)
     }
 
+    val coverArtCacheDir: java.io.File
+        get() = cacheDir.resolve("cover_art_cache")
+
     override fun newImageLoader(): ImageLoader {
         return ImageLoader.Builder(this)
             .okHttpClient { container.httpClient }
+            .respectCacheHeaders(false)
             .memoryCache {
                 MemoryCache.Builder(this)
                     .maxSizePercent(0.25)
@@ -86,11 +108,11 @@ class HeliumApplication : Application(), ImageLoaderFactory {
             }
             .diskCache {
                 DiskCache.Builder()
-                    .directory(cacheDir.resolve("cover_art_cache"))
-                    .maxSizeBytes(128L * 1024 * 1024)
+                    .directory(coverArtCacheDir)
+                    .maxSizeBytes(256L * 1024 * 1024)
                     .build()
             }
-            .crossfade(true)
+            .crossfade(150)
             .build()
     }
 }
