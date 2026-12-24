@@ -84,16 +84,22 @@ class GitHubUpdateChecker(
     }
 
     suspend fun checkLatestRelease(currentVersion: String): Result<UpdateInfo> = runCatching {
-        val url = "${apiBaseUrl.trimEnd('/')}/repos/$repoOwner/$repoName/releases/latest"
-        val request = Request.Builder()
-            .url(url)
-            .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "HeliumMusicPlayer/$currentVersion")
-            .get()
-            .build()
+        val base = apiBaseUrl.trimEnd('/')
+        val latestUrl = "$base/repos/$repoOwner/$repoName/releases/latest"
+        val dto = fetchReleaseOrNull(latestUrl, currentVersion)
+            ?: fetchFirstReleaseOrNull("$base/repos/$repoOwner/$repoName/releases?per_page=1", currentVersion)
+            ?: return@runCatching UpdateInfo(
+                currentVersion = currentVersion,
+                latestVersion = currentVersion,
+                releaseTitle = "v$currentVersion",
+                releaseNotes = "仓库暂无已发布的 Release 版本",
+                releaseUrl = "https://github.com/$repoOwner/$repoName/releases",
+                apkDownloadUrl = null,
+                apkFileName = null,
+                apkSizeBytes = 0L,
+                hasUpdate = false
+            )
 
-        val body = httpClient.newCall(request).awaitBody()
-        val dto = json.decodeFromString(GitHubReleaseDto.serializer(), body)
         val latestTag = dto.tagName.ifBlank { dto.name }
         val apkAsset = dto.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
         val hasUpdate = latestTag.isNotBlank() && SemVerComparator.isNewer(latestTag, currentVersion)
@@ -109,6 +115,31 @@ class GitHubUpdateChecker(
             apkSizeBytes = apkAsset?.size ?: 0L,
             hasUpdate = hasUpdate
         )
+    }
+
+    private suspend fun fetchReleaseOrNull(url: String, currentVersion: String): GitHubReleaseDto? {
+        val request = Request.Builder()
+            .url(url)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "HeliumMusicPlayer/$currentVersion")
+            .get()
+            .build()
+        val body = httpClient.newCall(request).awaitBodyOrNullOn404() ?: return null
+        return json.decodeFromString(GitHubReleaseDto.serializer(), body)
+    }
+
+    private suspend fun fetchFirstReleaseOrNull(url: String, currentVersion: String): GitHubReleaseDto? {
+        val request = Request.Builder()
+            .url(url)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "HeliumMusicPlayer/$currentVersion")
+            .get()
+            .build()
+        val body = httpClient.newCall(request).awaitBodyOrNullOn404() ?: return null
+        return json.decodeFromString(
+            kotlinx.serialization.builtins.ListSerializer(GitHubReleaseDto.serializer()),
+            body
+        ).firstOrNull()
     }
 
     suspend fun downloadApk(
@@ -169,7 +200,7 @@ class GitHubUpdateChecker(
         }
     }
 
-    private suspend fun Call.awaitBody(): String = suspendCancellableCoroutine { cont ->
+    private suspend fun Call.awaitBodyOrNullOn404(): String? = suspendCancellableCoroutine { cont ->
         cont.invokeOnCancellation { cancel() }
         enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -178,6 +209,10 @@ class GitHubUpdateChecker(
 
             override fun onResponse(call: Call, response: Response) {
                 response.use { resp ->
+                    if (resp.code == 404) {
+                        cont.resume(null)
+                        return
+                    }
                     if (!resp.isSuccessful) {
                         cont.resumeWithException(IOException("GitHub API HTTP ${resp.code}"))
                         return

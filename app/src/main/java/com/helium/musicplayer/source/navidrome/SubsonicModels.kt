@@ -147,6 +147,9 @@ data class SongDto(
     val bitDepth: Int? = null,
     val suffix: String? = null,
     val starred: String? = null,
+    val playCount: Int? = null,
+    val played: String? = null,
+    val created: String? = null,
     val replayGain: ReplayGainDto? = null
 )
 

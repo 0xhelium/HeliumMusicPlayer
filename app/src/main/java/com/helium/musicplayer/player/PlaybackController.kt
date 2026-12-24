@@ -39,7 +39,8 @@ class PlaybackController(
     private val context: Context,
     private val libraryRepository: LibraryRepository,
     private val configStore: ServerConfigStore,
-    val equalizerController: EqualizerController
+    val equalizerController: EqualizerController,
+    private val cacheDao: com.helium.musicplayer.data.db.LibraryCacheDao? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -54,6 +55,7 @@ class PlaybackController(
     private var persistJob: Job? = null
 
     private var scrobbledTrackId: String? = null
+    private var recordedHistoryTrackId: String? = null
     private var loadedLyricsTrackId: String? = null
     private var lastWidgetTrackId: String? = null
     private var lastWidgetPlaying: Boolean? = null
@@ -96,6 +98,7 @@ class PlaybackController(
             }
 
             scrobbledTrackId = null
+            recordedHistoryTrackId = null
             lastPushedBtLyric = null
             _state.update { it.copy(lyricOffsetMs = 0L) }
             applyReplayGain(current)
@@ -520,9 +523,39 @@ class PlaybackController(
 
     private fun maybeSubmitScrobble(positionMs: Long, durationMs: Long) {
         val track = _state.value.currentTrack ?: return
+        if (durationMs <= 0L) return
+
+        // Record local listening history once played past 15s or 40% of duration
+        val historyThreshold = minOf((durationMs * 2L) / 5L, 15_000L).coerceAtLeast(4_000L)
+        if (recordedHistoryTrackId != track.id && positionMs >= historyThreshold) {
+            recordedHistoryTrackId = track.id
+            cacheDao?.let { dao ->
+                val listened = durationMs.coerceAtLeast(positionMs)
+                scope.launch(Dispatchers.IO) {
+                    runCatching {
+                        dao.insertPlayHistory(
+                            com.helium.musicplayer.data.db.PlayHistoryEntity(
+                                trackId = track.id,
+                                title = track.title,
+                                artist = track.artist,
+                                album = track.album,
+                                albumId = track.albumId,
+                                artistId = track.artistId,
+                                sourceId = track.sourceId,
+                                sourceName = track.sourceName,
+                                coverArtUrl = track.coverArtUrl,
+                                coverArtKey = track.coverArtKey,
+                                playedAtMs = System.currentTimeMillis(),
+                                listenedMs = listened
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
         if (track.sourceType != SourceType.NAVIDROME) return
         if (scrobbledTrackId == track.id) return
-        if (durationMs <= 0L) return
         val thresholdMs = minOf(durationMs / 2L, 240_000L)
         if (positionMs >= thresholdMs && thresholdMs > 10_000L) {
             scrobbledTrackId = track.id

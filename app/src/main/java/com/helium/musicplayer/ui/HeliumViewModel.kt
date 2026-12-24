@@ -108,6 +108,7 @@ class HeliumViewModel(
     private val audioCacheManager: AudioCacheManager,
     private val networkMonitor: NetworkQualityMonitor,
     val updateChecker: com.helium.musicplayer.update.GitHubUpdateChecker,
+    private val cacheDao: com.helium.musicplayer.data.db.LibraryCacheDao,
     private val getCoverCacheBytes: () -> Long,
     private val clearCoverCacheAction: () -> Unit
 ) : ViewModel() {
@@ -127,6 +128,44 @@ class HeliumViewModel(
 
     private val _libraryState = MutableStateFlow(LibraryUiState())
     val libraryState: StateFlow<LibraryUiState> = _libraryState.asStateFlow()
+
+    private val _statsWindowDays = MutableStateFlow(7)
+    private val recentPlayHistory = cacheDao.observeRecentPlayHistory(2000)
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val homeDashboardState: StateFlow<com.helium.musicplayer.ui.screens.HomeDashboardUiState> =
+        kotlinx.coroutines.flow.combine(
+            _libraryState,
+            recentPlayHistory,
+            _statsWindowDays
+        ) { lib, history, windowDays ->
+            val buckets = com.helium.musicplayer.data.ListeningStatsEngine.computeRediscoveryBuckets(
+                tracks = lib.tracks,
+                history = history
+            )
+            val stats = com.helium.musicplayer.data.ListeningStatsEngine.computeStats(
+                history = history,
+                starredCount = lib.starredTracks.size,
+                windowDays = windowDays
+            )
+            val recentShortcuts = com.helium.musicplayer.data.ListeningStatsEngine.buildRecentShortcuts(
+                history = history,
+                artists = lib.artists,
+                albums = lib.albums,
+                playlists = lib.playlists,
+                buckets = buckets
+            )
+            com.helium.musicplayer.ui.screens.HomeDashboardUiState(
+                buckets = buckets,
+                stats = stats,
+                recentShortcuts = recentShortcuts,
+                statsWindowDays = windowDays
+            )
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = com.helium.musicplayer.ui.screens.HomeDashboardUiState()
+        )
 
     private val _searchState = MutableStateFlow(SearchUiState())
     val searchState: StateFlow<SearchUiState> = _searchState.asStateFlow()
@@ -164,6 +203,26 @@ class HeliumViewModel(
             configStore.preferencesFlow.collectLatest { prefs ->
                 loadLibrary(prefs, _libraryState.value.albumListType)
             }
+        }
+    }
+
+    fun setStatsWindowDays(days: Int) {
+        _statsWindowDays.value = if (days == 30) 30 else 7
+    }
+
+    fun playMix(kind: com.helium.musicplayer.data.MixKind) {
+        val lib = _libraryState.value
+        val mixTracks = com.helium.musicplayer.data.ListeningStatsEngine.sampleMix(
+            kind = kind,
+            tracks = lib.tracks,
+            starredTracks = lib.starredTracks,
+            history = recentPlayHistory.value
+        )
+        if (mixTracks.isEmpty()) {
+            showBanner("当前曲库暂无可采样的歌曲")
+        } else {
+            playbackController.playQueue(mixTracks, 0)
+            showBanner("已重新采样「${kind.title}」(${mixTracks.size} 首)")
         }
     }
 
@@ -684,6 +743,7 @@ class HeliumViewModel(
                 audioCacheManager = container.audioCacheManager,
                 networkMonitor = container.networkMonitor,
                 updateChecker = container.updateChecker,
+                cacheDao = container.database.libraryCacheDao(),
                 getCoverCacheBytes = { container.getCoverCacheSizeBytes() },
                 clearCoverCacheAction = { container.clearCoverCache() }
             ) as T

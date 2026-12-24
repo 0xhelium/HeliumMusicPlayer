@@ -65,6 +65,7 @@ fun SettingsScreen(
     streamCacheSizeBytes: Long,
     coverCacheSizeBytes: Long,
     offlineTracks: List<OfflineTrackEntity>,
+    onBack: () -> Unit = {},
     onAddServer: () -> Unit,
     onEditServer: (ServerConfig) -> Unit,
     onToggleLocalEnabled: (Boolean) -> Unit,
@@ -90,9 +91,9 @@ fun SettingsScreen(
             .verticalScroll(rememberScrollState())
     ) {
         TitleBar(
-            onBack = {},
+            onBack = onBack,
             text = "音乐源与设置",
-            showBackBtn = false
+            showBackBtn = true
         )
 
         ItemOuterTitle(text = "远程音乐源（Navidrome / Jellyfin / WebDAV）")
@@ -173,9 +174,10 @@ fun SettingsScreen(
                             if (SaltTheme.configs.isDarkTheme) palette.darkAccentHex
                             else palette.lightAccentHex
                         )
+                        val swatchShape = RoundedCornerShape(6.dp)
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(swatchShape)
                                 .background(
                                     if (selected) swatchColor.copy(alpha = 0.16f)
                                     else SaltTheme.colors.background
@@ -183,7 +185,7 @@ fun SettingsScreen(
                                 .border(
                                     width = if (selected) 1.5.dp else Dp.Hairline,
                                     color = if (selected) swatchColor else SaltTheme.colors.stroke,
-                                    shape = RoundedCornerShape(12.dp)
+                                    shape = swatchShape
                                 )
                                 .clickable { onSelectColorTheme(palette) }
                                 .padding(horizontal = 10.dp, vertical = 7.dp),

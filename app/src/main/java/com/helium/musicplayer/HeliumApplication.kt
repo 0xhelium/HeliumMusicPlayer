@@ -80,7 +80,8 @@ class AppContainer(context: Context) {
         context = appContext,
         libraryRepository = libraryRepository,
         configStore = serverConfigStore,
-        equalizerController = equalizerController
+        equalizerController = equalizerController,
+        cacheDao = database.libraryCacheDao()
     )
 }
 

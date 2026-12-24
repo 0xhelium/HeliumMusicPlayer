@@ -46,6 +46,7 @@ fun SearchScreen(
     state: SearchUiState,
     currentTrackId: String?,
     activeDownloads: Map<String, Float>,
+    onBack: () -> Unit = {},
     onQueryChange: (String) -> Unit,
     onPlayTracks: (List<Track>, Int) -> Unit,
     onPlayNext: (Track) -> Unit,
@@ -65,9 +66,9 @@ fun SearchScreen(
             .background(SaltTheme.colors.background)
     ) {
         TitleBar(
-            onBack = {},
+            onBack = onBack,
             text = "搜索",
-            showBackBtn = false
+            showBackBtn = true
         )
 
         RoundedColumn {

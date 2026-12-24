@@ -28,7 +28,7 @@ data class AppPreferences(
     val localEnabled: Boolean = true,
     val selectedSourceFilter: String = SOURCE_FILTER_ALL,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val colorTheme: AppColorTheme = AppColorTheme.HELIUM_BLUE,
+    val colorTheme: AppColorTheme = AppColorTheme.WARM_SAND_OLIVE,
     val dynamicPlayerBackground: Boolean = true,
     val replayGainMode: ReplayGainMode = ReplayGainMode.TRACK,
     val bluetoothLyricsEnabled: Boolean = false,
@@ -66,7 +66,7 @@ class ServerConfigStore(private val context: Context) {
         } ?: ThemeMode.SYSTEM
         val colorTheme = prefs[Keys.COLOR_THEME]?.let {
             runCatching { AppColorTheme.valueOf(it) }.getOrNull()
-        } ?: AppColorTheme.HELIUM_BLUE
+        } ?: AppColorTheme.WARM_SAND_OLIVE
         val replayGainMode = prefs[Keys.REPLAY_GAIN_MODE]?.let {
             runCatching { ReplayGainMode.valueOf(it) }.getOrNull()
         } ?: ReplayGainMode.TRACK

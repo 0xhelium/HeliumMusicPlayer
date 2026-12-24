@@ -307,7 +307,7 @@ fun NowPlayingScreen(
                         url = track.coverArtUrl,
                         cacheKey = coverCacheKey,
                         contentDescription = track.title,
-                        cornerRadius = 22.dp,
+                        cornerRadius = 10.dp,
                         modifier = Modifier
                             .fillMaxWidth(0.84f)
                             .aspectRatio(1f)
