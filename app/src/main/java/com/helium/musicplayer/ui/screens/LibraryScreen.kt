@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -107,6 +108,7 @@ fun LibraryScreen(
     moodTagBuckets: Map<String, List<Track>> = emptyMap(),
     artistAvatarMap: Map<String, String> = emptyMap(),
     currentTrackId: String?,
+    isPlaying: Boolean = false,
     activeDownloads: Map<String, Float>,
     writablePlaylistSources: List<Pair<String, String>>,
     hasLocalAudioPermission: Boolean,
@@ -304,6 +306,7 @@ fun LibraryScreen(
                         totalCount = libraryState.displayTrackCount,
                         moodTagBuckets = moodTagBuckets,
                         currentTrackId = currentTrackId,
+                        isPlaying = isPlaying,
                         activeDownloads = activeDownloads,
                         hasMore = libraryState.hasMoreTracks,
                         isLoadingMore = libraryState.isLoadingMoreTracks,
@@ -358,6 +361,7 @@ fun LibraryScreen(
                         tracks = libraryState.starredTracks,
                         totalCount = libraryState.starredTracks.size,
                         currentTrackId = currentTrackId,
+                        isPlaying = isPlaying,
                         activeDownloads = activeDownloads,
                         hasMore = false,
                         isLoadingMore = false,
@@ -391,6 +395,7 @@ private fun TracksListContent(
     totalCount: Int,
     moodTagBuckets: Map<String, List<Track>> = emptyMap(),
     currentTrackId: String?,
+    isPlaying: Boolean = false,
     activeDownloads: Map<String, Float>,
     hasMore: Boolean,
     isLoadingMore: Boolean,
@@ -427,6 +432,8 @@ private fun TracksListContent(
     var selectedMoodTag by remember { mutableStateOf<String?>(null) }
     var multiSelectMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
 
     val displayedTracks = remember(tracks, sortOption, filterOption, selectedMoodTag, moodTagBuckets) {
         val moodFiltered = if (selectedMoodTag != null) {
@@ -454,280 +461,341 @@ private fun TracksListContent(
         }
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 16.dp)
-    ) {
-        if (enableSortAndFilter) {
-            item {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    items(TrackFilterOption.entries) { opt ->
-                        FilterPill(
-                            label = opt.label,
-                            selected = filterOption == opt && selectedMoodTag == null,
-                            onClick = {
-                                filterOption = opt
-                                if (opt == TrackFilterOption.ALL) selectedMoodTag = null
-                            }
-                        )
-                    }
-                    if (moodTagBuckets.isNotEmpty()) {
-                        items(moodTagBuckets.entries.toList(), key = { "lib_mood_${it.key}" }) { (tag, list) ->
-                            FilterPill(
-                                label = "#$tag (${list.size})",
-                                selected = selectedMoodTag == tag,
-                                onClick = {
-                                    selectedMoodTag = if (selectedMoodTag == tag) null else tag
-                                }
-                            )
-                        }
-                    }
-                    items(TrackSortOption.entries) { opt ->
-                        FilterPill(
-                            label = opt.label,
-                            selected = sortOption == opt,
-                            onClick = { sortOption = opt }
-                        )
-                    }
-                }
-            }
-        }
+    val currentTrackListIndex = remember(displayedTracks, currentTrackId) {
+        if (currentTrackId.isNullOrBlank()) -1
+        else displayedTracks.indexOfFirst { it.id == currentTrackId }
+    }
+    val headerItemCount = remember(enableSortAndFilter, moodTagBuckets.isNotEmpty()) {
+        (if (enableSortAndFilter) 1 else 0) +
+            (if (enableSortAndFilter && moodTagBuckets.isNotEmpty()) 1 else 0) +
+            1 // count / multiselect header row
+    }
 
-        if (multiSelectMode) {
-            item {
-                val chosenTracks = displayedTracks.filter { it.id in selectedIds }
-                val barShape = RoundedCornerShape(8.dp)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                        .clip(barShape)
-                        .background(SaltTheme.colors.highlight.copy(alpha = 0.12f))
-                        .border(Dp.Hairline, SaltTheme.colors.highlight.copy(alpha = 0.4f), barShape)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 72.dp)
+        ) {
+            if (enableSortAndFilter) {
+                // Row 1: Filter & Sort pills
+                item(key = "filter_sort_row") {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = "已选 ${chosenTracks.size} 首歌曲",
-                            fontWeight = FontWeight.SemiBold,
-                            color = SaltTheme.colors.highlight,
-                            fontSize = 13.sp
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text(
-                                text = if (selectedIds.size == displayedTracks.size) "全不选" else "全选",
-                                color = SaltTheme.colors.highlight,
-                                fontSize = 12.sp,
-                                modifier = Modifier.clickable {
-                                    selectedIds = if (selectedIds.size == displayedTracks.size) {
-                                        emptySet()
-                                    } else {
-                                        displayedTracks.map { it.id }.toSet()
-                                    }
-                                }
+                        items(TrackFilterOption.entries) { opt ->
+                            FilterPill(
+                                label = opt.label,
+                                selected = filterOption == opt,
+                                onClick = { filterOption = opt }
                             )
-                            Text(
-                                text = "完成",
-                                color = SaltTheme.colors.subText,
-                                fontSize = 12.sp,
-                                modifier = Modifier.clickable {
-                                    multiSelectMode = false
-                                    selectedIds = emptySet()
-                                }
+                        }
+                        items(TrackSortOption.entries) { opt ->
+                            FilterPill(
+                                label = opt.label,
+                                selected = sortOption == opt,
+                                onClick = { sortOption = opt }
                             )
                         }
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterPill(
-                            label = "下一首播",
-                            selected = chosenTracks.isNotEmpty(),
-                            onClick = {
-                                if (chosenTracks.isNotEmpty()) {
-                                    onPlayNextBatch(chosenTracks)
-                                    multiSelectMode = false
-                                    selectedIds = emptySet()
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilterPill(
-                            label = "加入队列",
-                            selected = chosenTracks.isNotEmpty(),
-                            onClick = {
-                                if (chosenTracks.isNotEmpty()) {
-                                    onAddToQueueBatch(chosenTracks)
-                                    multiSelectMode = false
-                                    selectedIds = emptySet()
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilterPill(
-                            label = "批量下载",
-                            selected = chosenTracks.isNotEmpty(),
-                            onClick = {
-                                if (chosenTracks.isNotEmpty()) {
-                                    onDownloadBatch(chosenTracks, "已选 ${chosenTracks.size} 首")
-                                    multiSelectMode = false
-                                    selectedIds = emptySet()
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
+                }
+                // Row 2: Dedicated AI Scene / Mood Tag pills
+                if (moodTagBuckets.isNotEmpty()) {
+                    item(key = "mood_tag_row") {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            item(key = "lib_mood_all") {
+                                FilterPill(
+                                    label = "全部场景",
+                                    selected = selectedMoodTag == null,
+                                    onClick = { selectedMoodTag = null }
+                                )
+                            }
+                            items(moodTagBuckets.entries.toList(), key = { "lib_mood_${it.key}" }) { (tag, list) ->
+                                FilterPill(
+                                    label = "#$tag (${list.size})",
+                                    selected = selectedMoodTag == tag,
+                                    onClick = {
+                                        selectedMoodTag = if (selectedMoodTag == tag) null else tag
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             }
-        } else {
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = when {
-                            filterOption != TrackFilterOption.ALL -> "筛选出 ${displayedTracks.size} 首歌曲"
-                            totalCount > tracks.size -> "已加载 ${tracks.size} / 共 $totalCount 首歌曲"
-                            else -> "共 ${tracks.size} 首歌曲"
-                        },
-                        color = SaltTheme.colors.subText,
-                        style = SaltTheme.textStyles.sub
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(SaltTheme.colors.subBackground)
-                                .border(Dp.Hairline, SaltTheme.colors.stroke, RoundedCornerShape(6.dp))
-                                .clickable {
-                                    multiSelectMode = true
-                                    selectedIds = emptySet()
-                                }
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
+
+            if (multiSelectMode) {
+                item(key = "multiselect_bar") {
+                    val chosenTracks = displayedTracks.filter { it.id in selectedIds }
+                    val barShape = RoundedCornerShape(8.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                            .clip(barShape)
+                            .background(SaltTheme.colors.highlight.copy(alpha = 0.12f))
+                            .border(Dp.Hairline, SaltTheme.colors.highlight.copy(alpha = 0.4f), barShape)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "多选",
-                                color = SaltTheme.colors.text,
-                                style = SaltTheme.textStyles.sub
+                                text = "已选 ${chosenTracks.size} 首歌曲",
+                                fontWeight = FontWeight.SemiBold,
+                                color = SaltTheme.colors.highlight,
+                                fontSize = 13.sp
                             )
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text(
+                                    text = if (selectedIds.size == displayedTracks.size) "全不选" else "全选",
+                                    color = SaltTheme.colors.highlight,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.clickable {
+                                        selectedIds = if (selectedIds.size == displayedTracks.size) {
+                                            emptySet()
+                                        } else {
+                                            displayedTracks.map { it.id }.toSet()
+                                        }
+                                    }
+                                )
+                                Text(
+                                    text = "完成",
+                                    color = SaltTheme.colors.subText,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.clickable {
+                                        multiSelectMode = false
+                                        selectedIds = emptySet()
+                                    }
+                                )
+                            }
                         }
                         Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(SaltTheme.colors.highlight.copy(alpha = 0.12f))
-                                .clickable {
-                                    if (displayedTracks.isNotEmpty()) onPlayTracks(displayedTracks.shuffled(), 0)
-                                }
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Shuffle,
-                                contentDescription = "随机播放",
-                                tint = SaltTheme.colors.highlight,
-                                modifier = Modifier.size(16.dp)
+                            FilterPill(
+                                label = "下一首播",
+                                selected = chosenTracks.isNotEmpty(),
+                                onClick = {
+                                    if (chosenTracks.isNotEmpty()) {
+                                        onPlayNextBatch(chosenTracks)
+                                        multiSelectMode = false
+                                        selectedIds = emptySet()
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
                             )
-                            Text(
-                                text = "随机播放",
-                                color = SaltTheme.colors.highlight,
-                                style = SaltTheme.textStyles.sub,
-                                fontWeight = FontWeight.SemiBold
+                            FilterPill(
+                                label = "加入队列",
+                                selected = chosenTracks.isNotEmpty(),
+                                onClick = {
+                                    if (chosenTracks.isNotEmpty()) {
+                                        onAddToQueueBatch(chosenTracks)
+                                        multiSelectMode = false
+                                        selectedIds = emptySet()
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterPill(
+                                label = "批量下载",
+                                selected = chosenTracks.isNotEmpty(),
+                                onClick = {
+                                    if (chosenTracks.isNotEmpty()) {
+                                        onDownloadBatch(chosenTracks, "已选 ${chosenTracks.size} 首")
+                                        multiSelectMode = false
+                                        selectedIds = emptySet()
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }
                 }
-            }
-        }
-
-        itemsIndexed(displayedTracks, key = { _, t -> t.id }) { index, track ->
-            if (hasMore && filterOption == TrackFilterOption.ALL && index >= displayedTracks.lastIndex - 10) {
-                LaunchedEffect(displayedTracks.size) { onLoadMore() }
-            }
-            val isSelected = track.id in selectedIds
-            Column(
-                modifier = Modifier
-                    .padding(horizontal = 12.dp)
-                    .background(
-                        if (multiSelectMode && isSelected) {
-                            SaltTheme.colors.highlight.copy(alpha = 0.08f)
-                        } else {
-                            SaltTheme.colors.subBackground
-                        }
-                    )
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (multiSelectMode) {
-                        Icon(
-                            imageVector = if (isSelected) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
-                            contentDescription = "选择",
-                            tint = if (isSelected) SaltTheme.colors.highlight else SaltTheme.colors.subText,
-                            modifier = Modifier
-                                .padding(start = 10.dp)
-                                .size(22.dp)
-                                .clickable {
-                                    selectedIds = if (isSelected) selectedIds - track.id else selectedIds + track.id
-                                }
-                        )
-                    }
-                    Box(modifier = Modifier.weight(1f)) {
-                        TrackRow(
-                            track = track,
-                            isCurrent = track.id == currentTrackId,
-                            downloadProgress = activeDownloads[track.id],
-                            onClick = {
-                                if (multiSelectMode) {
-                                    selectedIds = if (isSelected) selectedIds - track.id else selectedIds + track.id
-                                } else {
-                                    onPlayTracks(displayedTracks, index)
-                                }
+            } else {
+                item(key = "count_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = when {
+                                selectedMoodTag != null -> "#$selectedMoodTag · ${displayedTracks.size} 首"
+                                filterOption != TrackFilterOption.ALL -> "筛选出 ${displayedTracks.size} 首歌曲"
+                                totalCount > tracks.size -> "已加载 ${tracks.size} / 共 $totalCount 首歌曲"
+                                else -> "共 ${tracks.size} 首歌曲"
                             },
-                            onToggleStar = { onToggleStar(track) },
-                            onPlayNext = { onPlayNext(track) },
-                            onAddToQueue = { onAddToQueue(track) },
-                            onAddToPlaylist = { onAddToPlaylist(track) },
-                            onDownloadOffline = { onDownloadOffline(track) },
-                            onDeleteOffline = { onDeleteOffline(track.id) },
-                            onShowSpecs = { onShowSpecs(track) }
+                            color = SaltTheme.colors.subText,
+                            style = SaltTheme.textStyles.sub
                         )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(SaltTheme.colors.subBackground)
+                                    .border(Dp.Hairline, SaltTheme.colors.stroke, RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        multiSelectMode = true
+                                        selectedIds = emptySet()
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = "多选",
+                                    color = SaltTheme.colors.text,
+                                    style = SaltTheme.textStyles.sub
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(SaltTheme.colors.highlight.copy(alpha = 0.12f))
+                                    .clickable {
+                                        if (displayedTracks.isNotEmpty()) onPlayTracks(displayedTracks.shuffled(), 0)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Shuffle,
+                                    contentDescription = "随机播放",
+                                    tint = SaltTheme.colors.highlight,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "随机播放",
+                                    color = SaltTheme.colors.highlight,
+                                    style = SaltTheme.textStyles.sub,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
                     }
                 }
-                if (index < displayedTracks.lastIndex) {
-                    ItemDivider(startIndent = 72.dp)
+            }
+
+            itemsIndexed(displayedTracks, key = { _, t -> t.id }) { index, track ->
+                if (hasMore && filterOption == TrackFilterOption.ALL && selectedMoodTag == null && index >= displayedTracks.lastIndex - 10) {
+                    LaunchedEffect(displayedTracks.size) { onLoadMore() }
+                }
+                val isSelected = track.id in selectedIds
+                Column(
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp)
+                        .background(
+                            if (multiSelectMode && isSelected) {
+                                SaltTheme.colors.highlight.copy(alpha = 0.08f)
+                            } else {
+                                SaltTheme.colors.subBackground
+                            }
+                        )
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (multiSelectMode) {
+                            Icon(
+                                imageVector = if (isSelected) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+                                contentDescription = "选择",
+                                tint = if (isSelected) SaltTheme.colors.highlight else SaltTheme.colors.subText,
+                                modifier = Modifier
+                                    .padding(start = 10.dp)
+                                    .size(22.dp)
+                                    .clickable {
+                                        selectedIds = if (isSelected) selectedIds - track.id else selectedIds + track.id
+                                    }
+                            )
+                        }
+                        Box(modifier = Modifier.weight(1f)) {
+                            TrackRow(
+                                track = track,
+                                isCurrent = track.id == currentTrackId,
+                                isPlaying = isPlaying,
+                                downloadProgress = activeDownloads[track.id],
+                                onClick = {
+                                    if (multiSelectMode) {
+                                        selectedIds = if (isSelected) selectedIds - track.id else selectedIds + track.id
+                                    } else {
+                                        onPlayTracks(displayedTracks, index)
+                                    }
+                                },
+                                onToggleStar = { onToggleStar(track) },
+                                onPlayNext = { onPlayNext(track) },
+                                onAddToQueue = { onAddToQueue(track) },
+                                onAddToPlaylist = { onAddToPlaylist(track) },
+                                onDownloadOffline = { onDownloadOffline(track) },
+                                onDeleteOffline = { onDeleteOffline(track.id) },
+                                onShowSpecs = { onShowSpecs(track) }
+                            )
+                        }
+                    }
+                    if (index < displayedTracks.lastIndex) {
+                        ItemDivider(startIndent = 72.dp)
+                    }
+                }
+            }
+
+            if (isLoadingMore) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            color = SaltTheme.colors.highlight,
+                            modifier = Modifier.size(24.dp),
+                            strokeWidth = 2.dp
+                        )
+                    }
                 }
             }
         }
 
-        if (isLoadingMore) {
-            item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(
-                        color = SaltTheme.colors.highlight,
-                        modifier = Modifier.size(24.dp),
-                        strokeWidth = 2.dp
-                    )
-                }
+        // Floating button to jump directly to currently playing track in list
+        if (currentTrackListIndex >= 0) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 14.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(SaltTheme.colors.highlight)
+                    .clickable {
+                        scope.launch {
+                            val target = (headerItemCount + currentTrackListIndex - 2).coerceAtLeast(0)
+                            listState.animateScrollToItem(target)
+                        }
+                    }
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = androidx.compose.material.icons.Icons.Rounded.MyLocation,
+                    contentDescription = "定位到正在播放",
+                    tint = SaltTheme.colors.onHighlight,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "定位当前",
+                    color = SaltTheme.colors.onHighlight,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
         }
     }

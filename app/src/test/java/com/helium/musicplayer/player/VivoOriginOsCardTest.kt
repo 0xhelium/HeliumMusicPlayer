@@ -57,4 +57,22 @@ class VivoOriginOsCardTest {
         assertTrue(VivoOriginOsCard.isVivoOrIqooDevice("iQOO"))
         assertFalse(VivoOriginOsCard.isVivoOrIqooDevice("Xiaomi"))
     }
+
+    @Test
+    fun defaultPlayerCommands_isDistinctFromEmptySentinel() {
+        val defaultCmds = androidx.media3.session.MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
+        val emptyCmds = Player.Commands.EMPTY
+        org.junit.Assert.assertNotNull(defaultCmds)
+        org.junit.Assert.assertNotSame(emptyCmds, defaultCmds)
+    }
+
+    @Test
+    fun equalizerLocalizePresetName_mapsStandardPresetsToChinese() {
+        assertEquals("标准", EqualizerController.localizePresetName("Normal"))
+        assertEquals("古典", EqualizerController.localizePresetName("Classical"))
+        assertEquals("摇滚", EqualizerController.localizePresetName("Rock"))
+        assertEquals("流行", EqualizerController.localizePresetName("Pop"))
+        assertEquals("低音增强", EqualizerController.localizePresetName("Bass Boost"))
+        assertEquals("自定义音效", EqualizerController.localizePresetName("自定义音效"))
+    }
 }

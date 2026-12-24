@@ -85,4 +85,33 @@ class MetadataEnrichmentServiceTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun detectsChineseLyricsAndAllowsForeignLyricsTranslation() {
+        val chineseLines = listOf(
+            com.helium.musicplayer.core.model.LyricLine(0L, "故事的小黄花"),
+            com.helium.musicplayer.core.model.LyricLine(4000L, "从出生那年就飘着"),
+            com.helium.musicplayer.core.model.LyricLine(8000L, "童年的荡秋千 随记忆一直晃到现在")
+        )
+        assertTrue(MetadataEnrichmentService.isPredominantlyChineseLyrics(chineseLines))
+
+        val englishLines = listOf(
+            com.helium.musicplayer.core.model.LyricLine(0L, "Is this the real life"),
+            com.helium.musicplayer.core.model.LyricLine(4000L, "Is this just fantasy")
+        )
+        org.junit.Assert.assertFalse(MetadataEnrichmentService.isPredominantlyChineseLyrics(englishLines))
+
+        // Japanese with Kanji + Hiragana/Katakana should NOT be classified as Chinese
+        val japaneseLines = listOf(
+            com.helium.musicplayer.core.model.LyricLine(0L, "夢ならばどれほどよかったでしょう"),
+            com.helium.musicplayer.core.model.LyricLine(4000L, "未だにあなたのことを夢にみる")
+        )
+        org.junit.Assert.assertFalse(MetadataEnrichmentService.isPredominantlyChineseLyrics(japaneseLines))
+
+        val koreanLines = listOf(
+            com.helium.musicplayer.core.model.LyricLine(0L, "오늘도 빛나는 너에게"),
+            com.helium.musicplayer.core.model.LyricLine(4000L, "마음이 닿기를 바라")
+        )
+        org.junit.Assert.assertFalse(MetadataEnrichmentService.isPredominantlyChineseLyrics(koreanLines))
+    }
 }

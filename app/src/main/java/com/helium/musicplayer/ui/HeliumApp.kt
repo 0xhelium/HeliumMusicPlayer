@@ -127,6 +127,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
     val moodTagBuckets by viewModel.moodTagBuckets.collectAsStateWithLifecycle()
     val taggedTrackCount by viewModel.taggedTrackCount.collectAsStateWithLifecycle()
     val isTaggingMoods by viewModel.isTaggingMoods.collectAsStateWithLifecycle()
+    val moodTagProgressText by viewModel.moodTagProgressText.collectAsStateWithLifecycle()
     val moodTagError by viewModel.moodTagError.collectAsStateWithLifecycle()
     val artistAvatarMap by viewModel.artistAvatarMap.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
@@ -439,6 +440,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                         moodTagBuckets = moodTagBuckets,
                                         taggedTrackCount = taggedTrackCount,
                                         isTaggingMoods = isTaggingMoods,
+                                        moodTagProgressText = moodTagProgressText,
                                         moodTagError = moodTagError,
                                         currentTrackId = playbackState.currentTrack?.id,
                                         onOpenSearch = { pushRoute(SubRoute.Search) },
@@ -481,6 +483,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                         moodTagBuckets = moodTagBuckets,
                                         artistAvatarMap = artistAvatarMap,
                                         currentTrackId = playbackState.currentTrack?.id,
+                                        isPlaying = playbackState.isPlaying,
                                         activeDownloads = activeDownloads,
                                         writablePlaylistSources = viewModel.getWritablePlaylistSources(),
                                         hasLocalAudioPermission = hasLocalAudioPermission,
@@ -638,9 +641,34 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                     dynamicBackgroundEnabled = preferences.dynamicPlayerBackground,
                     coverStyle = preferences.playerCoverStyle,
                     lyricAlignmentLeft = preferences.lyricAlignmentLeft,
+                    metadataEnrichEnabled = preferences.metadataEnrichEnabled,
                     onSelectCoverStyle = { viewModel.setPlayerCoverStyle(it) },
                     onSelectPlaybackSpeed = { viewModel.setPlaybackSpeed(it) },
                     onRematchMetadata = { viewModel.rematchCurrentTrackMetadata() },
+                    onOpenArtistByTrack = { track ->
+                        nowPlayingDismissFraction = 0f
+                        showNowPlaying = false
+                        viewModel.openArtistForTrack(track)
+                        pushRoute(SubRoute.ArtistDetail)
+                    },
+                    onOpenAlbumByTrack = { track ->
+                        nowPlayingDismissFraction = 0f
+                        showNowPlaying = false
+                        viewModel.openAlbumForTrack(track)
+                        pushRoute(SubRoute.AlbumDetail)
+                    },
+                    onSearchCoverCandidates = { title, artist ->
+                        viewModel.searchCoverCandidates(title, artist)
+                    },
+                    onApplyManualCover = { trackId, coverUrl, sourceName ->
+                        viewModel.applyManualCover(trackId, coverUrl, sourceName)
+                    },
+                    onSearchLyricsCandidates = { title, artist ->
+                        viewModel.searchLyricsCandidates(title, artist)
+                    },
+                    onApplyManualLyrics = { trackId, syncedLrc, plainText, sourceName ->
+                        viewModel.applyManualLyrics(trackId, syncedLrc, plainText, sourceName)
+                    },
                     onToggleLyricAlignment = {
                         viewModel.setLyricAlignmentLeft(!preferences.lyricAlignmentLeft)
                     },

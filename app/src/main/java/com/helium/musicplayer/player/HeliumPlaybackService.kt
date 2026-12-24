@@ -124,13 +124,15 @@ class HeliumPlaybackService : MediaLibraryService() {
                 session: MediaSession,
                 controller: MediaSession.ControllerInfo
             ): MediaSession.ConnectionResult {
-                val base = super.onConnect(session, controller)
-                val sessionCommands = base.availableSessionCommands.buildUpon()
+                // Media3 1.11+ super.onConnect() returns a CALLBACK_NOT_IMPLEMENTED sentinel with
+                // Player.Commands.EMPTY! Always build from DEFAULT_* commands so playback works.
+                val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
+                    .buildUpon()
                     .add(vivoPlayModeCommand)
                     .build()
-                return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                return MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
                     .setAvailableSessionCommands(sessionCommands)
-                    .setAvailablePlayerCommands(base.availablePlayerCommands)
+                    .setAvailablePlayerCommands(MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS)
                     .build()
             }
 
@@ -145,7 +147,6 @@ class HeliumPlaybackService : MediaLibraryService() {
                         val intVal = args.getInt(VivoOriginOsCard.KEY_LOOP_MODE, -1)
                         if (intVal in 1..3) intVal else args.getLong(VivoOriginOsCard.KEY_LOOP_MODE, -1L).toInt()
                     } else {
-                        // Cycle 1 -> 2 -> 3 -> 1 when no explicit mode is attached
                         val cur = VivoOriginOsCard.loopModeOf(
                             session.player.shuffleModeEnabled,
                             session.player.repeatMode
@@ -206,16 +207,19 @@ class HeliumPlaybackService : MediaLibraryService() {
             ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
                 val firstId = mediaItems.firstOrNull()?.mediaId.orEmpty()
                 if (firstId == VivoOriginOsCard.EMPTY_LIST_MEDIA_ID) {
-                    // Prevent replacing current queue with empty placeholder
                     val curIdx = mediaSession.player.currentMediaItemIndex.coerceAtLeast(0)
                     val existing = List(mediaSession.player.mediaItemCount) { mediaSession.player.getMediaItemAt(it) }
                     return Futures.immediateFuture(
                         MediaSession.MediaItemsWithStartPosition(existing, curIdx, mediaSession.player.currentPosition)
                     )
                 }
-                if (controller.packageName == VivoOriginOsCard.PACKAGE || mediaItems.size == 1 && firstId.isNotBlank() && mediaItems[0].localConfiguration == null) {
+                // Only resolve external browser playFromMediaId requests (never touch in-app controller)
+                if (controller.packageName == VivoOriginOsCard.PACKAGE && firstId.isNotBlank()) {
+                    // Snapshot player state on main thread before hopping to IO
+                    val shuffle = mediaSession.player.shuffleModeEnabled
+                    val repeat = mediaSession.player.repeatMode
                     return serviceScope.future {
-                        resolveExternalSelection(app, firstId, mediaSession.player)
+                        resolveExternalSelection(app, firstId, shuffle, repeat)
                             ?: MediaSession.MediaItemsWithStartPosition(mediaItems, startIndex, startPositionMs)
                     }
                 }
@@ -254,6 +258,8 @@ class HeliumPlaybackService : MediaLibraryService() {
                 pageSize: Int,
                 params: LibraryParams?
             ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+                val shuffleSnap = session.player.shuffleModeEnabled
+                val repeatSnap = session.player.repeatMode
                 return serviceScope.future {
                     val items: List<MediaItem> = when (parentId) {
                         ROOT_ID -> listOf(
@@ -272,7 +278,7 @@ class HeliumPlaybackService : MediaLibraryService() {
                             val vivoPage = params?.extras?.getInt(VivoOriginOsCard.KEY_PAGE, page)?.coerceAtLeast(0)
                                 ?: page.coerceAtLeast(0)
                             val effSize = if (pageSize in 1..200) pageSize else VivoOriginOsCard.PAGE_SIZE
-                            buildVivoPagedItems(queue, vivoPage, effSize)
+                            buildVivoPagedItems(queue, vivoPage, effSize, shuffleSnap, repeatSnap)
                         }
 
                         VivoOriginOsCard.LIST_FAVORITE -> {
@@ -280,7 +286,7 @@ class HeliumPlaybackService : MediaLibraryService() {
                             val vivoPage = params?.extras?.getInt(VivoOriginOsCard.KEY_PAGE, page)?.coerceAtLeast(0)
                                 ?: page.coerceAtLeast(0)
                             val effSize = if (pageSize in 1..200) pageSize else VivoOriginOsCard.PAGE_SIZE
-                            buildVivoPagedItems(pool, vivoPage, effSize)
+                            buildVivoPagedItems(pool, vivoPage, effSize, shuffleSnap, repeatSnap)
                         }
 
                         VivoOriginOsCard.LIST_LOCAL -> {
@@ -288,7 +294,7 @@ class HeliumPlaybackService : MediaLibraryService() {
                             val vivoPage = params?.extras?.getInt(VivoOriginOsCard.KEY_PAGE, page)?.coerceAtLeast(0)
                                 ?: page.coerceAtLeast(0)
                             val effSize = if (pageSize in 1..200) pageSize else VivoOriginOsCard.PAGE_SIZE
-                            buildVivoPagedItems(pool, vivoPage, effSize)
+                            buildVivoPagedItems(pool, vivoPage, effSize, shuffleSnap, repeatSnap)
                         }
 
                         NODE_TRACKS, NODE_STARRED -> {
@@ -361,18 +367,19 @@ class HeliumPlaybackService : MediaLibraryService() {
     private suspend fun resolveExternalSelection(
         app: HeliumApplication,
         mediaId: String,
-        player: Player
+        shuffleEnabled: Boolean,
+        repeatMode: Int
     ): MediaSession.MediaItemsWithStartPosition? {
         val queue = app.container.playbackController.state.value.queue
         val queueIdx = queue.indexOfFirst { it.id == mediaId }
         if (queueIdx >= 0) {
-            val items = queue.map { it.toBrowsableMediaItem(player.shuffleModeEnabled, player.repeatMode) }
+            val items = queue.map { it.toBrowsableMediaItem(shuffleEnabled, repeatMode) }
             return MediaSession.MediaItemsWithStartPosition(items, queueIdx, 0L)
         }
         val allTracks = loadAllCachedTracks(app)
         val idx = allTracks.indexOfFirst { it.id == mediaId }
         if (idx >= 0) {
-            val items = allTracks.map { it.toBrowsableMediaItem(player.shuffleModeEnabled, player.repeatMode) }
+            val items = allTracks.map { it.toBrowsableMediaItem(shuffleEnabled, repeatMode) }
             return MediaSession.MediaItemsWithStartPosition(items, idx, 0L)
         }
         return null
@@ -381,7 +388,9 @@ class HeliumPlaybackService : MediaLibraryService() {
     private fun buildVivoPagedItems(
         source: List<Track>,
         page: Int,
-        pageSize: Int
+        pageSize: Int,
+        shuffle: Boolean,
+        repeat: Int
     ): List<MediaItem> {
         if (source.isEmpty()) return emptyList()
         val from = (page * pageSize).coerceAtLeast(0)
@@ -389,9 +398,6 @@ class HeliumPlaybackService : MediaLibraryService() {
         val to = (from + pageSize).coerceAtMost(source.size)
         val hasMore = to < source.size
         val slice = source.subList(from, to)
-        val player = mediaLibrarySession?.player
-        val shuffle = player?.shuffleModeEnabled ?: false
-        val repeat = player?.repeatMode ?: Player.REPEAT_MODE_OFF
 
         return slice.mapIndexed { idx, track ->
             val extra = if (idx == slice.lastIndex) {

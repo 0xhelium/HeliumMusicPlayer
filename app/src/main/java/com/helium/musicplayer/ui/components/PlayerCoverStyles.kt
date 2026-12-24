@@ -668,6 +668,8 @@ private fun LyricsFirstStageCard(
 fun CoverStylePickerSheet(
     currentStyle: PlayerCoverStyle,
     onSelectStyle: (PlayerCoverStyle) -> Unit,
+    onOpenCoverPicker: (() -> Unit)? = null,
+    onOpenLyricsPicker: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(
@@ -749,6 +751,65 @@ fun CoverStylePickerSheet(
                             tint = SaltTheme.colors.highlight,
                             modifier = Modifier.size(18.dp)
                         )
+                    }
+                }
+            }
+
+            if (onOpenCoverPicker != null || onOpenLyricsPicker != null) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (onOpenCoverPicker != null) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(SaltTheme.colors.background)
+                                .border(Dp.Hairline, SaltTheme.colors.stroke, RoundedCornerShape(8.dp))
+                                .clickable {
+                                    onDismiss()
+                                    onOpenCoverPicker()
+                                }
+                                .padding(vertical = 10.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Image,
+                                contentDescription = null,
+                                tint = SaltTheme.colors.highlight,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("更换封面", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    if (onOpenLyricsPicker != null) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(SaltTheme.colors.background)
+                                .border(Dp.Hairline, SaltTheme.colors.stroke, RoundedCornerShape(8.dp))
+                                .clickable {
+                                    onDismiss()
+                                    onOpenLyricsPicker()
+                                }
+                                .padding(vertical = 10.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lyrics,
+                                contentDescription = null,
+                                tint = SaltTheme.colors.highlight,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("更换歌词", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }
