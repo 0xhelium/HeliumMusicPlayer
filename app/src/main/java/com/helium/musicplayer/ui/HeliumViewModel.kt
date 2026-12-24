@@ -1,0 +1,594 @@
+package com.helium.musicplayer.ui
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.helium.musicplayer.AppContainer
+import com.helium.musicplayer.core.model.Album
+import com.helium.musicplayer.core.model.AlbumListType
+import com.helium.musicplayer.core.model.AppColorTheme
+import com.helium.musicplayer.core.model.Artist
+import com.helium.musicplayer.core.model.PlaybackUiState
+import com.helium.musicplayer.core.model.Playlist
+import com.helium.musicplayer.core.model.ReplayGainMode
+import com.helium.musicplayer.core.model.SearchResult
+import com.helium.musicplayer.core.model.ServerConfig
+import com.helium.musicplayer.core.model.ThemeMode
+import com.helium.musicplayer.core.model.Track
+import com.helium.musicplayer.data.AppPreferences
+import com.helium.musicplayer.data.LibraryRepository
+import com.helium.musicplayer.data.NetworkQualityMonitor
+import com.helium.musicplayer.data.OfflineDownloadManager
+import com.helium.musicplayer.data.ServerConfigStore
+import com.helium.musicplayer.data.db.OfflineTrackEntity
+import com.helium.musicplayer.player.AudioCacheManager
+import com.helium.musicplayer.player.PlaybackController
+import com.helium.musicplayer.source.local.LocalMusicSource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+enum class LibraryTab(val label: String) {
+    TRACKS("歌曲"),
+    ALBUMS("专辑"),
+    ARTISTS("歌手"),
+    PLAYLISTS("歌单"),
+    STARRED("收藏")
+}
+
+data class LibraryUiState(
+    val selectedTab: LibraryTab = LibraryTab.TRACKS,
+    val albumListType: AlbumListType = AlbumListType.RECENT,
+    val tracks: List<Track> = emptyList(),
+    val albums: List<Album> = emptyList(),
+    val artists: List<Artist> = emptyList(),
+    val playlists: List<Playlist> = emptyList(),
+    val starredTracks: List<Track> = emptyList(),
+    val isLoading: Boolean = false,
+    val isLoadingMoreTracks: Boolean = false,
+    val isLoadingMoreAlbums: Boolean = false,
+    val hasMoreTracks: Boolean = false,
+    val hasMoreAlbums: Boolean = false,
+    val tracksOffset: Int = 0,
+    val albumsOffset: Int = 0,
+    val errors: List<String> = emptyList()
+)
+
+data class SearchUiState(
+    val query: String = "",
+    val result: SearchResult = SearchResult(),
+    val isSearching: Boolean = false
+)
+
+data class AlbumDetailUiState(
+    val album: Album? = null,
+    val tracks: List<Track> = emptyList(),
+    val isLoading: Boolean = false,
+    val error: String? = null
+)
+
+data class ArtistDetailUiState(
+    val artist: Artist? = null,
+    val albums: List<Album> = emptyList(),
+    val isLoading: Boolean = false,
+    val error: String? = null
+)
+
+data class PlaylistDetailUiState(
+    val playlist: Playlist? = null,
+    val tracks: List<Track> = emptyList(),
+    val isLoading: Boolean = false,
+    val canEdit: Boolean = false,
+    val error: String? = null
+)
+
+class HeliumViewModel(
+    private val configStore: ServerConfigStore,
+    private val localSource: LocalMusicSource,
+    private val libraryRepository: LibraryRepository,
+    val playbackController: PlaybackController,
+    private val offlineDownloadManager: OfflineDownloadManager,
+    private val audioCacheManager: AudioCacheManager,
+    private val networkMonitor: NetworkQualityMonitor
+) : ViewModel() {
+
+    val preferences: StateFlow<AppPreferences> = configStore.preferencesFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = AppPreferences()
+    )
+
+    val playbackState: StateFlow<PlaybackUiState> = playbackController.state
+
+    val offlineTracks: StateFlow<List<OfflineTrackEntity>> = offlineDownloadManager.offlineTracksFlow
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val activeDownloads: StateFlow<Map<String, Float>> = offlineDownloadManager.activeDownloads
+
+    private val _libraryState = MutableStateFlow(LibraryUiState())
+    val libraryState: StateFlow<LibraryUiState> = _libraryState.asStateFlow()
+
+    private val _searchState = MutableStateFlow(SearchUiState())
+    val searchState: StateFlow<SearchUiState> = _searchState.asStateFlow()
+
+    private val _albumDetail = MutableStateFlow(AlbumDetailUiState())
+    val albumDetail: StateFlow<AlbumDetailUiState> = _albumDetail.asStateFlow()
+
+    private val _artistDetail = MutableStateFlow(ArtistDetailUiState())
+    val artistDetail: StateFlow<ArtistDetailUiState> = _artistDetail.asStateFlow()
+
+    private val _playlistDetail = MutableStateFlow(PlaylistDetailUiState())
+    val playlistDetail: StateFlow<PlaylistDetailUiState> = _playlistDetail.asStateFlow()
+
+    private val _streamCacheSizeBytes = MutableStateFlow(0L)
+    val streamCacheSizeBytes: StateFlow<Long> = _streamCacheSizeBytes.asStateFlow()
+
+    private val _statusBanner = MutableStateFlow<String?>(null)
+    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    private var libraryJob: Job? = null
+    private var searchJob: Job? = null
+    private var bannerJob: Job? = null
+
+    init {
+        playbackController.connect()
+        refreshCacheSize()
+        viewModelScope.launch {
+            configStore.preferencesFlow.collectLatest { prefs ->
+                loadLibrary(prefs, _libraryState.value.albumListType)
+            }
+        }
+    }
+
+    fun showBanner(message: String) {
+        bannerJob?.cancel()
+        _statusBanner.value = message
+        bannerJob = viewModelScope.launch {
+            delay(2600L)
+            _statusBanner.value = null
+        }
+    }
+
+    fun selectLibraryTab(tab: LibraryTab) {
+        _libraryState.update { it.copy(selectedTab = tab) }
+    }
+
+    fun selectAlbumListType(type: AlbumListType) {
+        _libraryState.update { it.copy(albumListType = type) }
+        loadLibrary(preferences.value, type)
+    }
+
+    fun selectSourceFilter(sourceId: String) {
+        viewModelScope.launch {
+            configStore.setSelectedSourceFilter(sourceId)
+        }
+    }
+
+    fun refreshLibrary(clearLocalCache: Boolean = true) {
+        if (clearLocalCache) {
+            localSource.clearCache()
+            networkMonitor.clearLanCache()
+        }
+        refreshCacheSize()
+        loadLibrary(preferences.value, _libraryState.value.albumListType)
+    }
+
+    private fun loadLibrary(prefs: AppPreferences, albumListType: AlbumListType) {
+        libraryJob?.cancel()
+        libraryJob = viewModelScope.launch {
+            // 1. Instantly hydrate UI from Room cache for zero-wait cold start & offline browsing
+            val cached = libraryRepository.loadCachedLibrary(
+                servers = prefs.servers,
+                localEnabled = prefs.localEnabled,
+                sourceFilter = prefs.selectedSourceFilter
+            )
+            if (cached != null && _libraryState.value.tracks.isEmpty()) {
+                _libraryState.update {
+                    it.copy(
+                        tracks = cached.tracks,
+                        albums = cached.albums,
+                        artists = cached.artists,
+                        playlists = cached.playlists,
+                        starredTracks = cached.starredTracks
+                    )
+                }
+            }
+
+            _libraryState.update {
+                it.copy(
+                    isLoading = cached == null && it.tracks.isEmpty(),
+                    errors = emptyList()
+                )
+            }
+
+            // 2. Refresh live from sources and update cache
+            val snapshot = libraryRepository.loadLibrary(
+                servers = prefs.servers,
+                localEnabled = prefs.localEnabled,
+                sourceFilter = prefs.selectedSourceFilter,
+                albumListType = albumListType
+            )
+            _libraryState.update {
+                it.copy(
+                    tracks = snapshot.tracks.ifEmpty { cached?.tracks.orEmpty() },
+                    albums = snapshot.albums.ifEmpty { cached?.albums.orEmpty() },
+                    artists = snapshot.artists.ifEmpty { cached?.artists.orEmpty() },
+                    playlists = snapshot.playlists.ifEmpty { cached?.playlists.orEmpty() },
+                    starredTracks = snapshot.starredTracks,
+                    isLoading = false,
+                    hasMoreTracks = snapshot.hasMoreTracks,
+                    hasMoreAlbums = snapshot.hasMoreAlbums,
+                    tracksOffset = LibraryRepository.TRACK_PAGE_SIZE,
+                    albumsOffset = LibraryRepository.ALBUM_PAGE_SIZE,
+                    errors = snapshot.errors
+                )
+            }
+        }
+    }
+
+    fun loadMoreTracks() {
+        val cur = _libraryState.value
+        if (cur.isLoadingMoreTracks || !cur.hasMoreTracks) return
+        viewModelScope.launch {
+            _libraryState.update { it.copy(isLoadingMoreTracks = true) }
+            val prefs = preferences.value
+            val (nextBatch, hasMore) = libraryRepository.loadMoreTracks(
+                servers = prefs.servers,
+                localEnabled = prefs.localEnabled,
+                sourceFilter = prefs.selectedSourceFilter,
+                offset = cur.tracksOffset
+            )
+            _libraryState.update { state ->
+                val merged = (state.tracks + nextBatch).distinctBy { it.id }
+                state.copy(
+                    tracks = merged,
+                    isLoadingMoreTracks = false,
+                    hasMoreTracks = hasMore && nextBatch.isNotEmpty(),
+                    tracksOffset = state.tracksOffset + LibraryRepository.TRACK_PAGE_SIZE
+                )
+            }
+        }
+    }
+
+    fun loadMoreAlbums() {
+        val cur = _libraryState.value
+        if (cur.isLoadingMoreAlbums || !cur.hasMoreAlbums) return
+        viewModelScope.launch {
+            _libraryState.update { it.copy(isLoadingMoreAlbums = true) }
+            val prefs = preferences.value
+            val (nextBatch, hasMore) = libraryRepository.loadMoreAlbums(
+                servers = prefs.servers,
+                localEnabled = prefs.localEnabled,
+                sourceFilter = prefs.selectedSourceFilter,
+                albumListType = cur.albumListType,
+                offset = cur.albumsOffset
+            )
+            _libraryState.update { state ->
+                val merged = (state.albums + nextBatch).distinctBy { it.id }
+                state.copy(
+                    albums = merged,
+                    isLoadingMoreAlbums = false,
+                    hasMoreAlbums = hasMore && nextBatch.isNotEmpty(),
+                    albumsOffset = state.albumsOffset + LibraryRepository.ALBUM_PAGE_SIZE
+                )
+            }
+        }
+    }
+
+    fun openAlbum(album: Album) {
+        _albumDetail.value = AlbumDetailUiState(album = album, isLoading = true)
+        viewModelScope.launch {
+            val res = libraryRepository.getAlbumTracks(album)
+            _albumDetail.update {
+                it.copy(
+                    tracks = res.getOrDefault(emptyList()),
+                    isLoading = false,
+                    error = res.exceptionOrNull()?.message
+                )
+            }
+        }
+    }
+
+    fun openArtist(artist: Artist) {
+        _artistDetail.value = ArtistDetailUiState(artist = artist, isLoading = true)
+        viewModelScope.launch {
+            val res = libraryRepository.getArtistAlbums(artist)
+            _artistDetail.update {
+                it.copy(
+                    albums = res.getOrDefault(emptyList()),
+                    isLoading = false,
+                    error = res.exceptionOrNull()?.message
+                )
+            }
+        }
+    }
+
+    fun openPlaylist(playlist: Playlist) {
+        val writable = libraryRepository.getSourceById(playlist.sourceId)?.supportsPlaylistWrite == true
+        _playlistDetail.value = PlaylistDetailUiState(
+            playlist = playlist,
+            isLoading = true,
+            canEdit = writable
+        )
+        viewModelScope.launch {
+            val res = libraryRepository.getPlaylistTracks(playlist)
+            _playlistDetail.update {
+                it.copy(
+                    tracks = res.getOrDefault(emptyList()),
+                    isLoading = false,
+                    error = res.exceptionOrNull()?.message
+                )
+            }
+        }
+    }
+
+    fun getWritablePlaylistSources(): List<Pair<String, String>> {
+        return libraryRepository.getWritablePlaylistSources().map { it.sourceId to it.displayName }
+    }
+
+    fun createPlaylist(sourceId: String, name: String, initialTrack: Track? = null) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            val ids = if (initialTrack != null && initialTrack.sourceId == sourceId) {
+                listOf(initialTrack.remoteId)
+            } else emptyList()
+            val res = libraryRepository.createPlaylist(sourceId, trimmed, ids)
+            res.onSuccess {
+                showBanner("已创建歌单「$trimmed」")
+                refreshLibrary(clearLocalCache = false)
+            }.onFailure { err ->
+                showBanner("创建失败：${err.message}")
+            }
+        }
+    }
+
+    fun addTrackToPlaylist(playlist: Playlist, track: Track) {
+        viewModelScope.launch {
+            val res = libraryRepository.addTracksToPlaylist(playlist, listOf(track))
+            res.onSuccess {
+                showBanner("已添加到歌单「${playlist.name}」")
+                refreshLibrary(clearLocalCache = false)
+            }.onFailure { err ->
+                showBanner("添加失败：${err.message}")
+            }
+        }
+    }
+
+    fun removeTrackFromPlaylist(playlist: Playlist, index: Int) {
+        viewModelScope.launch {
+            val res = libraryRepository.removeTrackFromPlaylist(playlist, index)
+            res.onSuccess {
+                showBanner("已从歌单移除")
+                openPlaylist(playlist)
+                refreshLibrary(clearLocalCache = false)
+            }.onFailure { err ->
+                showBanner("移除失败：${err.message}")
+            }
+        }
+    }
+
+    fun renamePlaylist(playlist: Playlist, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            val res = libraryRepository.renamePlaylist(playlist, trimmed)
+            res.onSuccess {
+                val updated = playlist.copy(name = trimmed)
+                _playlistDetail.update { it.copy(playlist = updated) }
+                showBanner("已重命名为「$trimmed」")
+                refreshLibrary(clearLocalCache = false)
+            }.onFailure { err ->
+                showBanner("重命名失败：${err.message}")
+            }
+        }
+    }
+
+    fun deletePlaylist(playlist: Playlist, onDeleted: () -> Unit) {
+        viewModelScope.launch {
+            val res = libraryRepository.deletePlaylist(playlist)
+            res.onSuccess {
+                showBanner("已删除歌单「${playlist.name}」")
+                refreshLibrary(clearLocalCache = false)
+                onDeleted()
+            }.onFailure { err ->
+                showBanner("删除失败：${err.message}")
+            }
+        }
+    }
+
+    fun downloadTrack(track: Track) {
+        showBanner("开始离线下载：${track.title}")
+        offlineDownloadManager.enqueueDownload(track) {
+            viewModelScope.launch {
+                val map = offlineDownloadManager.getOfflinePathMap()
+                val path = map[track.id]
+                applyOfflinePathUpdate(track.id, path)
+                if (path != null) showBanner("离线下载完成：${track.title}")
+            }
+        }
+    }
+
+    fun downloadTracksBatch(tracks: List<Track>, label: String) {
+        if (tracks.isEmpty()) return
+        showBanner("已加入离线下载队列：$label (${tracks.size} 首)")
+        offlineDownloadManager.enqueueBatchDownload(tracks) {
+            viewModelScope.launch {
+                val map = offlineDownloadManager.getOfflinePathMap()
+                tracks.forEach { t -> applyOfflinePathUpdate(t.id, map[t.id]) }
+                showBanner("离线下载完成：$label")
+            }
+        }
+    }
+
+    fun deleteOfflineTrack(trackId: String) {
+        viewModelScope.launch {
+            offlineDownloadManager.deleteDownload(trackId)
+            applyOfflinePathUpdate(trackId, null)
+            showBanner("已删除离线缓存文件")
+        }
+    }
+
+    fun clearAllOfflineDownloads() {
+        viewModelScope.launch {
+            offlineDownloadManager.clearAllDownloads()
+            refreshLibrary(clearLocalCache = false)
+            showBanner("已清空全部离线下载")
+        }
+    }
+
+    fun refreshCacheSize() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _streamCacheSizeBytes.value = audioCacheManager.getCacheSizeBytes()
+        }
+    }
+
+    fun clearStreamCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            audioCacheManager.clearCache()
+            _streamCacheSizeBytes.value = audioCacheManager.getCacheSizeBytes()
+            showBanner("已清理流媒体播放缓存")
+        }
+    }
+
+    private fun applyOfflinePathUpdate(trackId: String, offlinePath: String?) {
+        playbackController.updateTrackOfflinePath(trackId, offlinePath)
+        _libraryState.update { state ->
+            state.copy(
+                tracks = state.tracks.map { if (it.id == trackId) it.copy(offlineFilePath = offlinePath) else it },
+                starredTracks = state.starredTracks.map { if (it.id == trackId) it.copy(offlineFilePath = offlinePath) else it }
+            )
+        }
+        _albumDetail.update { state ->
+            state.copy(tracks = state.tracks.map { if (it.id == trackId) it.copy(offlineFilePath = offlinePath) else it })
+        }
+        _playlistDetail.update { state ->
+            state.copy(tracks = state.tracks.map { if (it.id == trackId) it.copy(offlineFilePath = offlinePath) else it })
+        }
+    }
+
+    fun updateSearchQuery(query: String) {
+        _searchState.update { it.copy(query = query) }
+        searchJob?.cancel()
+        if (query.isBlank()) {
+            _searchState.update { it.copy(result = SearchResult(), isSearching = false) }
+            return
+        }
+        searchJob = viewModelScope.launch {
+            delay(300L)
+            _searchState.update { it.copy(isSearching = true) }
+            val prefs = preferences.value
+            val result = libraryRepository.search(
+                query = query,
+                servers = prefs.servers,
+                localEnabled = prefs.localEnabled,
+                sourceFilter = prefs.selectedSourceFilter
+            )
+            _searchState.update { it.copy(result = result, isSearching = false) }
+        }
+    }
+
+    fun playTracks(tracks: List<Track>, startIndex: Int = 0) {
+        playbackController.playQueue(tracks, startIndex)
+    }
+
+    fun playNext(track: Track) {
+        playbackController.playNext(track)
+        showBanner("下一首播放：${track.title}")
+    }
+
+    fun addToQueue(track: Track) {
+        playbackController.addToQueue(track)
+        showBanner("已加入播放队列：${track.title}")
+    }
+
+    fun toggleStarred(track: Track) {
+        val nextStarred = !track.isStarred
+        viewModelScope.launch {
+            val res = libraryRepository.setStarred(track, nextStarred)
+            if (res.isSuccess) {
+                playbackController.updateTrackStarred(track.id, nextStarred)
+                _libraryState.update { state ->
+                    val updatedTracks = state.tracks.map {
+                        if (it.id == track.id) it.copy(isStarred = nextStarred) else it
+                    }
+                    val updatedStarred = if (nextStarred) {
+                        (listOf(track.copy(isStarred = true)) + state.starredTracks).distinctBy { it.id }
+                    } else {
+                        state.starredTracks.filterNot { it.id == track.id }
+                    }
+                    state.copy(tracks = updatedTracks, starredTracks = updatedStarred)
+                }
+                _albumDetail.update { state ->
+                    state.copy(tracks = state.tracks.map { if (it.id == track.id) it.copy(isStarred = nextStarred) else it })
+                }
+                _playlistDetail.update { state ->
+                    state.copy(tracks = state.tracks.map { if (it.id == track.id) it.copy(isStarred = nextStarred) else it })
+                }
+            }
+        }
+    }
+
+    suspend fun testServerConnection(config: ServerConfig): Result<String> {
+        return libraryRepository.testServerConfig(config)
+    }
+
+    fun saveServer(config: ServerConfig) {
+        viewModelScope.launch { configStore.upsertServer(config) }
+    }
+
+    fun deleteServer(serverId: String) {
+        viewModelScope.launch { configStore.deleteServer(serverId) }
+    }
+
+    fun setLocalEnabled(enabled: Boolean) {
+        viewModelScope.launch { configStore.setLocalEnabled(enabled) }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch { configStore.setThemeMode(mode) }
+    }
+
+    fun setColorTheme(colorTheme: AppColorTheme) {
+        viewModelScope.launch { configStore.setColorTheme(colorTheme) }
+    }
+
+    fun setDynamicPlayerBackground(enabled: Boolean) {
+        viewModelScope.launch { configStore.setDynamicPlayerBackground(enabled) }
+    }
+
+    fun setReplayGainMode(mode: ReplayGainMode) {
+        viewModelScope.launch { configStore.setReplayGainMode(mode) }
+    }
+
+    fun setBluetoothLyricsEnabled(enabled: Boolean) {
+        viewModelScope.launch { configStore.setBluetoothLyricsEnabled(enabled) }
+    }
+
+    fun setStreamCacheLimitMb(limitMb: Int) {
+        viewModelScope.launch { configStore.setStreamCacheLimitMb(limitMb) }
+    }
+
+    class Factory(private val container: AppContainer) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return HeliumViewModel(
+                configStore = container.serverConfigStore,
+                localSource = container.localMusicSource,
+                libraryRepository = container.libraryRepository,
+                playbackController = container.playbackController,
+                offlineDownloadManager = container.offlineDownloadManager,
+                audioCacheManager = container.audioCacheManager,
+                networkMonitor = container.networkMonitor
+            ) as T
+        }
+    }
+}
