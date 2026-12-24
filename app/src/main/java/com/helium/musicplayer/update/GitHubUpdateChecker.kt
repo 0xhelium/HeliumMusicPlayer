@@ -101,7 +101,12 @@ class GitHubUpdateChecker(
             )
 
         val latestTag = dto.tagName.ifBlank { dto.name }
-        val apkAsset = dto.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
+        val apkAssets = dto.assets.filter { it.name.endsWith(".apk", ignoreCase = true) }
+        val apkAsset = apkAssets.firstOrNull {
+            it.name.contains("release", ignoreCase = true) && !it.name.contains("unsigned", ignoreCase = true)
+        } ?: apkAssets.firstOrNull {
+            !it.name.contains("debug", ignoreCase = true) && !it.name.contains("unsigned", ignoreCase = true)
+        } ?: apkAssets.firstOrNull()
         val hasUpdate = latestTag.isNotBlank() && SemVerComparator.isNewer(latestTag, currentVersion)
 
         UpdateInfo(

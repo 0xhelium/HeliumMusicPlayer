@@ -29,10 +29,10 @@ android {
     }
 
     signingConfigs {
+        val customDebugKeystore = providers.gradleProperty("helium.debugKeystore")
+            .orElse(providers.environmentVariable("HELIUM_DEBUG_KEYSTORE"))
+            .orNull
         getByName("debug") {
-            val customDebugKeystore = providers.gradleProperty("helium.debugKeystore")
-                .orElse(providers.environmentVariable("HELIUM_DEBUG_KEYSTORE"))
-                .orNull
             if (!customDebugKeystore.isNullOrBlank()) {
                 storeFile = file(customDebugKeystore)
                 storePassword = "android"
@@ -40,11 +40,37 @@ android {
                 keyPassword = "android"
             }
         }
+        create("release") {
+            val relPath = providers.gradleProperty("helium.releaseKeystore")
+                .orElse(providers.environmentVariable("HELIUM_RELEASE_KEYSTORE"))
+                .orNull
+            if (!relPath.isNullOrBlank()) {
+                storeFile = file(relPath)
+                storePassword = providers.environmentVariable("HELIUM_RELEASE_STORE_PASSWORD").orNull ?: ""
+                keyAlias = providers.environmentVariable("HELIUM_RELEASE_KEY_ALIAS").orNull ?: ""
+                keyPassword = providers.environmentVariable("HELIUM_RELEASE_KEY_PASSWORD").orNull ?: ""
+            } else if (!customDebugKeystore.isNullOrBlank()) {
+                // Keep identical signing cert as existing installed builds for seamless in-app upgrades
+                storeFile = file(customDebugKeystore)
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            } else {
+                val defaultKs = file("${System.getProperty("user.home")}/.android/debug.keystore")
+                if (defaultKs.exists()) {
+                    storeFile = defaultKs
+                    storePassword = "android"
+                    keyAlias = "androiddebugkey"
+                    keyPassword = "android"
+                }
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
