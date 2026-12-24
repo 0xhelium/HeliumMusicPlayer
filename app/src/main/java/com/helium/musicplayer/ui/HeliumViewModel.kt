@@ -88,6 +88,8 @@ data class AlbumDetailUiState(
 data class ArtistDetailUiState(
     val artist: Artist? = null,
     val albums: List<Album> = emptyList(),
+    val enrichment: com.helium.musicplayer.core.model.ArtistEnrichment? = null,
+    val isLoadingEnrichment: Boolean = false,
     val isLoading: Boolean = false,
     val error: String? = null
 )
@@ -134,6 +136,8 @@ class HeliumViewModel(
     private val networkMonitor: NetworkQualityMonitor,
     val updateChecker: com.helium.musicplayer.update.GitHubUpdateChecker,
     private val deepSeekService: com.helium.musicplayer.data.ai.DeepSeekService,
+    private val metadataEnrichmentService: com.helium.musicplayer.data.metadata.MetadataEnrichmentService,
+    private val httpClient: okhttp3.OkHttpClient,
     private val cacheDao: com.helium.musicplayer.data.db.LibraryCacheDao,
     private val getCoverCacheBytes: () -> Long,
     private val clearCoverCacheAction: () -> Unit
@@ -262,9 +266,26 @@ class HeliumViewModel(
         viewModelScope.launch {
             configStore.preferencesFlow
                 .distinctUntilChangedBy {
-                    listOf(it.servers, it.localEnabled, it.selectedSourceFilter, it.offlineModeEnabled)
+                    listOf(
+                        it.servers,
+                        it.localEnabled,
+                        it.selectedSourceFilter,
+                        it.offlineModeEnabled,
+                        it.localScanMode,
+                        it.localIncludedFolders,
+                        it.localExcludedFolders,
+                        it.localMinDurationSec
+                    )
                 }
                 .collectLatest { prefs ->
+                    localSource.updateScanConfig(
+                        com.helium.musicplayer.source.local.LocalScanConfig(
+                            mode = prefs.localScanMode,
+                            includedFolders = prefs.localIncludedFolders,
+                            excludedFolders = prefs.localExcludedFolders,
+                            minDurationSec = prefs.localMinDurationSec
+                        )
+                    )
                     loadLibrary(prefs, _libraryState.value.albumListType)
                 }
         }
@@ -515,7 +536,11 @@ class HeliumViewModel(
     }
 
     fun openArtist(artist: Artist) {
-        _artistDetail.value = ArtistDetailUiState(artist = artist, isLoading = true)
+        _artistDetail.value = ArtistDetailUiState(
+            artist = artist,
+            isLoading = true,
+            isLoadingEnrichment = preferences.value.metadataEnrichEnabled && preferences.value.enrichArtistInfoEnabled
+        )
         viewModelScope.launch {
             val res = libraryRepository.getArtistAlbums(artist)
             _artistDetail.update {
@@ -525,6 +550,28 @@ class HeliumViewModel(
                     error = res.exceptionOrNull()?.message
                 )
             }
+        }
+        viewModelScope.launch {
+            val info = metadataEnrichmentService.fetchArtistInfo(artist.name, preferences.value, forceRefresh = false)
+            _artistDetail.update { state ->
+                if (state.artist?.id == artist.id) {
+                    state.copy(enrichment = info, isLoadingEnrichment = false)
+                } else state
+            }
+        }
+    }
+
+    fun refreshCurrentArtistInfo() {
+        val artist = _artistDetail.value.artist ?: return
+        viewModelScope.launch {
+            _artistDetail.update { it.copy(isLoadingEnrichment = true) }
+            val info = metadataEnrichmentService.fetchArtistInfo(artist.name, preferences.value, forceRefresh = true)
+            _artistDetail.update { state ->
+                if (state.artist?.id == artist.id) {
+                    state.copy(enrichment = info, isLoadingEnrichment = false)
+                } else state
+            }
+            showBanner(if (info != null) "已从公开接口补全歌手简介与头像" else "暂未匹配到歌手公开资料")
         }
     }
 
@@ -1228,6 +1275,154 @@ class HeliumViewModel(
         )
     }
 
+    fun setPlayerCoverStyle(style: com.helium.musicplayer.core.model.PlayerCoverStyle) {
+        viewModelScope.launch {
+            configStore.setPlayerCoverStyle(style)
+            showBanner("播放页已切换为「${style.label}」")
+        }
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        playbackController.setPlaybackSpeed(speed)
+        showBanner("播放速度已调整为 ${com.helium.musicplayer.ui.components.formatSpeedLabel(speed)}")
+    }
+
+    fun rematchCurrentTrackMetadata() {
+        playbackController.rematchCurrentTrackMetadata { msg -> showBanner(msg) }
+    }
+
+    fun setShowHomeMoodRadio(show: Boolean) {
+        viewModelScope.launch { configStore.setShowHomeMoodRadio(show) }
+    }
+
+    fun clearMoodTags() {
+        viewModelScope.launch(Dispatchers.IO) {
+            cacheDao.clearAllMoodTags()
+            showBanner("已清空本地场景分类标签")
+        }
+    }
+
+    fun saveBucketAsPlaylist(title: String, tracks: List<Track>) {
+        val writable = libraryRepository.getWritablePlaylistSources()
+        if (writable.isEmpty()) {
+            showBanner("当前没有支持写入在线歌单的远程音乐源（如 Navidrome）")
+            return
+        }
+        val targetSource = writable.first()
+        val matchingRemoteIds = tracks
+            .filter { it.sourceId == targetSource.sourceId }
+            .map { it.remoteId }
+            .distinct()
+        if (matchingRemoteIds.isEmpty()) {
+            showBanner("该分类中没有属于「${targetSource.displayName}」的歌曲可保存")
+            return
+        }
+        val cleanName = title.replace(Regex("^[🌙🚇🌿☕📼🎹⚡🎵\\s]+"), "").trim().ifBlank { "我的场景歌单" }
+        viewModelScope.launch {
+            val res = libraryRepository.createPlaylist(targetSource.sourceId, cleanName, matchingRemoteIds)
+            res.onSuccess {
+                showBanner("已保存「$cleanName」(${matchingRemoteIds.size} 首) 至 ${targetSource.displayName}")
+                refreshLibrary(clearLocalCache = false)
+            }.onFailure { err ->
+                showBanner("保存失败：${err.message}")
+            }
+        }
+    }
+
+    fun updateMetadataEnrichConfig(
+        enabled: Boolean? = null,
+        covers: Boolean? = null,
+        lyrics: Boolean? = null,
+        artistInfo: Boolean? = null,
+        useLrclib: Boolean? = null,
+        useItunes: Boolean? = null,
+        useMusicBrainz: Boolean? = null,
+        useDeezer: Boolean? = null,
+        useWikipedia: Boolean? = null,
+        customLyricsApiUrl: String? = null,
+        lastFmApiKey: String? = null
+    ) {
+        viewModelScope.launch {
+            configStore.updateMetadataEnrichConfig(
+                enabled = enabled,
+                covers = covers,
+                lyrics = lyrics,
+                artistInfo = artistInfo,
+                useLrclib = useLrclib,
+                useItunes = useItunes,
+                useMusicBrainz = useMusicBrainz,
+                useDeezer = useDeezer,
+                useWikipedia = useWikipedia,
+                customLyricsApiUrl = customLyricsApiUrl,
+                lastFmApiKey = lastFmApiKey
+            )
+            if (customLyricsApiUrl != null || lastFmApiKey != null) {
+                showBanner("公开元数据接口配置已保存")
+            }
+        }
+    }
+
+    fun clearMetadataEnrichCache() {
+        viewModelScope.launch {
+            metadataEnrichmentService.clearAllEnrichedCache()
+            playbackController.clearEnrichedCache()
+            showBanner("已清空公开接口补全的封面、歌词与歌手简介缓存")
+        }
+    }
+
+    suspend fun discoverLocalAudioFolders(): List<com.helium.musicplayer.source.local.LocalAudioFolderInfo> {
+        return localSource.discoverAudioFolders()
+    }
+
+    fun setLocalScanMode(mode: com.helium.musicplayer.core.model.LocalScanMode) {
+        viewModelScope.launch { configStore.setLocalScanMode(mode) }
+    }
+
+    fun setLocalIncludedFolders(folders: List<String>) {
+        viewModelScope.launch { configStore.setLocalIncludedFolders(folders) }
+    }
+
+    fun setLocalExcludedFolders(folders: List<String>) {
+        viewModelScope.launch { configStore.setLocalExcludedFolders(folders) }
+    }
+
+    fun setLocalMinDurationSec(seconds: Int) {
+        viewModelScope.launch { configStore.setLocalMinDurationSec(seconds) }
+    }
+
+    suspend fun exchangeGoogleDriveAuthCode(
+        clientId: String,
+        clientSecret: String,
+        authCode: String
+    ): Result<com.helium.musicplayer.source.googledrive.GoogleDriveTokenBundle> {
+        return com.helium.musicplayer.source.googledrive.GoogleDriveOAuthHelper.exchangeAuthCodeForTokens(
+            httpClient = httpClient,
+            clientId = clientId,
+            clientSecret = clientSecret,
+            authCode = authCode
+        )
+    }
+
+    suspend fun listGoogleDriveFolders(
+        clientId: String,
+        clientSecret: String,
+        refreshToken: String,
+        parentId: String
+    ): Result<List<com.helium.musicplayer.source.googledrive.GoogleDriveFolderItem>> {
+        val tokenRes = com.helium.musicplayer.source.googledrive.GoogleDriveOAuthHelper.refreshAccessToken(
+            httpClient = httpClient,
+            clientId = clientId,
+            clientSecret = clientSecret,
+            refreshToken = refreshToken
+        )
+        val accessToken = tokenRes.getOrElse { return Result.failure(it) }.accessToken
+        return com.helium.musicplayer.source.googledrive.GoogleDriveOAuthHelper.listSubFolders(
+            httpClient = httpClient,
+            accessToken = accessToken,
+            parentFolderId = parentId
+        )
+    }
+
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1241,6 +1436,8 @@ class HeliumViewModel(
                 networkMonitor = container.networkMonitor,
                 updateChecker = container.updateChecker,
                 deepSeekService = container.deepSeekService,
+                metadataEnrichmentService = container.metadataEnrichmentService,
+                httpClient = container.httpClient,
                 cacheDao = container.database.libraryCacheDao(),
                 getCoverCacheBytes = { container.getCoverCacheSizeBytes() },
                 clearCoverCacheAction = { container.clearCoverCache() }

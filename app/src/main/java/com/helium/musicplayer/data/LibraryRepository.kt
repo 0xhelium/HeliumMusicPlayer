@@ -14,6 +14,7 @@ import com.helium.musicplayer.data.db.toCachedEntity
 import com.helium.musicplayer.data.db.toDomain
 import com.helium.musicplayer.source.MusicSource
 import com.helium.musicplayer.source.RemoteAuthHeaderStore
+import com.helium.musicplayer.source.googledrive.GoogleDriveMusicSource
 import com.helium.musicplayer.source.jellyfin.JellyfinMusicSource
 import com.helium.musicplayer.source.navidrome.NavidromeMusicSource
 import com.helium.musicplayer.source.webdav.WebDavMusicSource
@@ -59,6 +60,7 @@ class LibraryRepository(
             SourceType.NAVIDROME -> NavidromeMusicSource(cfg, httpClient, networkMonitor)
             SourceType.JELLYFIN -> JellyfinMusicSource(cfg, httpClient, networkMonitor)
             SourceType.WEBDAV -> WebDavMusicSource(cfg, httpClient, authStore, networkMonitor)
+            SourceType.GOOGLE_DRIVE -> GoogleDriveMusicSource(cfg, httpClient, authStore, cacheDao)
             SourceType.LOCAL -> localSource
         }
     }

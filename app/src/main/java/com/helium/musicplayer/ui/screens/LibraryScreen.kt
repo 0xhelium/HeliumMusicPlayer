@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -103,10 +104,12 @@ private enum class TrackFilterOption(val label: String) {
 fun LibraryScreen(
     preferences: AppPreferences,
     libraryState: LibraryUiState,
+    moodTagBuckets: Map<String, List<Track>> = emptyMap(),
     currentTrackId: String?,
     activeDownloads: Map<String, Float>,
     writablePlaylistSources: List<Pair<String, String>>,
     hasLocalAudioPermission: Boolean,
+    onOpenSearch: () -> Unit = {},
     onRequestLocalPermission: () -> Unit,
     onRefresh: () -> Unit,
     onLoadMoreTracks: () -> Unit,
@@ -159,6 +162,13 @@ fun LibraryScreen(
                     },
                     color = SaltTheme.colors.subText,
                     style = SaltTheme.textStyles.sub
+                )
+            }
+            IconButton(onClick = onOpenSearch) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = "搜索",
+                    tint = SaltTheme.colors.text
                 )
             }
             IconButton(onClick = onAddServer) {
@@ -290,6 +300,7 @@ fun LibraryScreen(
                     LibraryTab.TRACKS -> TracksListContent(
                         tracks = libraryState.tracks,
                         totalCount = libraryState.displayTrackCount,
+                        moodTagBuckets = moodTagBuckets,
                         currentTrackId = currentTrackId,
                         activeDownloads = activeDownloads,
                         hasMore = libraryState.hasMoreTracks,
@@ -374,6 +385,7 @@ fun LibraryScreen(
 private fun TracksListContent(
     tracks: List<Track>,
     totalCount: Int,
+    moodTagBuckets: Map<String, List<Track>> = emptyMap(),
     currentTrackId: String?,
     activeDownloads: Map<String, Float>,
     hasMore: Boolean,
@@ -394,7 +406,7 @@ private fun TracksListContent(
     onToggleStar: (Track) -> Unit,
     onAddServer: () -> Unit,
     emptyTitle: String = "曲库还是空的",
-    emptySubtitle: String = "你可以添加 Navidrome / Jellyfin / WebDAV 远程源，或授予本地音频权限扫描设备歌曲"
+    emptySubtitle: String = "你可以添加 Navidrome / Jellyfin / WebDAV / Google Drive 远程源，或授予本地音频权限扫描设备歌曲"
 ) {
     if (tracks.isEmpty()) {
         EmptyLibraryCard(
@@ -408,17 +420,24 @@ private fun TracksListContent(
 
     var sortOption by remember { mutableStateOf(TrackSortOption.DEFAULT) }
     var filterOption by remember { mutableStateOf(TrackFilterOption.ALL) }
+    var selectedMoodTag by remember { mutableStateOf<String?>(null) }
     var multiSelectMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    val displayedTracks = remember(tracks, sortOption, filterOption) {
+    val displayedTracks = remember(tracks, sortOption, filterOption, selectedMoodTag, moodTagBuckets) {
+        val moodFiltered = if (selectedMoodTag != null) {
+            val allowedIds = moodTagBuckets[selectedMoodTag]?.map { it.id }?.toSet().orEmpty()
+            tracks.filter { it.id in allowedIds }
+        } else {
+            tracks
+        }
         val filtered = when (filterOption) {
-            TrackFilterOption.ALL -> tracks
-            TrackFilterOption.LOSSLESS -> tracks.filter { t ->
+            TrackFilterOption.ALL -> moodFiltered
+            TrackFilterOption.LOSSLESS -> moodFiltered.filter { t ->
                 val ext = t.suffix?.lowercase().orEmpty()
                 ext in setOf("flac", "alac", "wav", "ape", "dsf", "dff") || (t.bitDepth ?: 0) >= 16
             }
-            TrackFilterOption.OFFLINE -> tracks.filter { t ->
+            TrackFilterOption.OFFLINE -> moodFiltered.filter { t ->
                 t.sourceType == SourceType.LOCAL || t.isDownloadedOffline
             }
         }
@@ -444,9 +463,23 @@ private fun TracksListContent(
                     items(TrackFilterOption.entries) { opt ->
                         FilterPill(
                             label = opt.label,
-                            selected = filterOption == opt,
-                            onClick = { filterOption = opt }
+                            selected = filterOption == opt && selectedMoodTag == null,
+                            onClick = {
+                                filterOption = opt
+                                if (opt == TrackFilterOption.ALL) selectedMoodTag = null
+                            }
                         )
+                    }
+                    if (moodTagBuckets.isNotEmpty()) {
+                        items(moodTagBuckets.entries.toList(), key = { "lib_mood_${it.key}" }) { (tag, list) ->
+                            FilterPill(
+                                label = "#$tag (${list.size})",
+                                selected = selectedMoodTag == tag,
+                                onClick = {
+                                    selectedMoodTag = if (selectedMoodTag == tag) null else tag
+                                }
+                            )
+                        }
                     }
                     items(TrackSortOption.entries) { opt ->
                         FilterPill(

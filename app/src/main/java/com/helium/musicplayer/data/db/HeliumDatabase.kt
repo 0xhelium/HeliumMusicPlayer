@@ -159,6 +159,26 @@ data class TrackMoodTagEntity(
     val updatedAtMs: Long
 )
 
+@Entity(tableName = "track_metadata_enrichment")
+data class TrackMetadataEnrichmentEntity(
+    @PrimaryKey val trackId: String,
+    val coverUrl: String? = null,
+    val lyricsLrc: String? = null,
+    val lyricsPlain: String? = null,
+    val sourceName: String? = null,
+    val updatedAtMs: Long
+)
+
+@Entity(tableName = "artist_metadata_enrichment")
+data class ArtistMetadataEnrichmentEntity(
+    @PrimaryKey val artistKey: String,
+    val artistName: String,
+    val avatarUrl: String? = null,
+    val bio: String? = null,
+    val sourceName: String? = null,
+    val updatedAtMs: Long
+)
+
 @Dao
 interface LibraryCacheDao {
     @Query("SELECT * FROM cached_tracks WHERE sourceId IN (:sourceIds) ORDER BY cachedAt DESC")
@@ -266,8 +286,39 @@ interface LibraryCacheDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMoodTags(items: List<TrackMoodTagEntity>)
 
+    @Query("DELETE FROM track_mood_tags WHERE trackId = :trackId")
+    suspend fun deleteMoodTagForTrack(trackId: String)
+
     @Query("DELETE FROM track_mood_tags")
     suspend fun clearAllMoodTags()
+
+    // Public API metadata enrichment cache (covers, lyrics, artist avatars & bios)
+    @Query("SELECT * FROM track_metadata_enrichment WHERE trackId = :trackId")
+    suspend fun getTrackMetadata(trackId: String): TrackMetadataEnrichmentEntity?
+
+    @Query("SELECT * FROM track_metadata_enrichment")
+    suspend fun getAllTrackMetadata(): List<TrackMetadataEnrichmentEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTrackMetadata(entity: TrackMetadataEnrichmentEntity)
+
+    @Query("DELETE FROM track_metadata_enrichment WHERE trackId = :trackId")
+    suspend fun deleteTrackMetadata(trackId: String)
+
+    @Query("DELETE FROM track_metadata_enrichment")
+    suspend fun clearAllTrackMetadata()
+
+    @Query("SELECT * FROM artist_metadata_enrichment WHERE artistKey = :artistKey")
+    suspend fun getArtistMetadata(artistKey: String): ArtistMetadataEnrichmentEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertArtistMetadata(entity: ArtistMetadataEnrichmentEntity)
+
+    @Query("DELETE FROM artist_metadata_enrichment WHERE artistKey = :artistKey")
+    suspend fun deleteArtistMetadata(artistKey: String)
+
+    @Query("DELETE FROM artist_metadata_enrichment")
+    suspend fun clearAllArtistMetadata()
 }
 
 @Database(
@@ -281,9 +332,11 @@ interface LibraryCacheDao {
         PlayHistoryEntity::class,
         LyricTranslationEntity::class,
         TrackResumeEntity::class,
-        TrackMoodTagEntity::class
+        TrackMoodTagEntity::class,
+        TrackMetadataEnrichmentEntity::class,
+        ArtistMetadataEnrichmentEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class HeliumDatabase : RoomDatabase() {
@@ -350,13 +403,42 @@ abstract class HeliumDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS track_metadata_enrichment (
+                        trackId TEXT PRIMARY KEY NOT NULL,
+                        coverUrl TEXT,
+                        lyricsLrc TEXT,
+                        lyricsPlain TEXT,
+                        sourceName TEXT,
+                        updatedAtMs INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS artist_metadata_enrichment (
+                        artistKey TEXT PRIMARY KEY NOT NULL,
+                        artistName TEXT NOT NULL,
+                        avatarUrl TEXT,
+                        bio TEXT,
+                        sourceName TEXT,
+                        updatedAtMs INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun create(context: Context): HeliumDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 HeliumDatabase::class.java,
                 "helium_music.db"
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .build()
         }

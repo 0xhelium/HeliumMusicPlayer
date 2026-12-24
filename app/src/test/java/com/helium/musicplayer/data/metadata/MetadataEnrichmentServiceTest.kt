@@ -1,0 +1,88 @@
+package com.helium.musicplayer.data.metadata
+
+import com.helium.musicplayer.core.model.SourceType
+import com.helium.musicplayer.core.model.Track
+import com.helium.musicplayer.data.AppPreferences
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MetadataEnrichmentServiceTest {
+
+    private fun sampleTrack() = Track(
+        id = "gdrive:1",
+        sourceId = "gdrive",
+        sourceType = SourceType.GOOGLE_DRIVE,
+        sourceName = "Google Drive",
+        remoteId = "1",
+        title = "晴天",
+        artist = "周杰伦",
+        album = "叶惠美",
+        durationMs = 269_000L,
+        streamUrl = "https://www.googleapis.com/drive/v3/files/1?alt=media"
+    )
+
+    @Test
+    fun fetchesSyncedLyricsFromLrclibAndUpgradesItunesCoverAndFetchesArtistBio() = runBlocking {
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/api/get") -> MockResponse().setResponseCode(200).setBody(
+                        """{"id":101,"trackName":"晴天","artistName":"周杰伦","syncedLyrics":"[00:28.50]故事的小黄花\n[00:32.10]从出生那年就飘着"}"""
+                    )
+                    path.startsWith("/search") && path.contains("entity=song") -> MockResponse().setResponseCode(200).setBody(
+                        """{"results":[{"trackName":"晴天","artistName":"周杰伦","artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/100x100bb.jpg"}]}"""
+                    )
+                    path.startsWith("/search/artist") -> MockResponse().setResponseCode(200).setBody(
+                        """{"data":[{"name":"周杰伦","picture_xl":"https://cdn.deezer.com/jay_xl.jpg"}]}"""
+                    )
+                    path.startsWith("/api/rest_v1/page/summary/") -> MockResponse().setResponseCode(200).setBody(
+                        """{"title":"周杰伦","extract":"周杰伦是台湾华语流行音乐歌手、词曲作者、音乐制作人。"}"""
+                    )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        try {
+            val base = server.url("/").toString().trimEnd('/')
+            val service = MetadataEnrichmentService(
+                httpClient = OkHttpClient(),
+                lrclibBaseUrl = base,
+                itunesBaseUrl = base,
+                musicBrainzBaseUrl = base,
+                coverArtArchiveBaseUrl = base,
+                deezerBaseUrl = base,
+                zhWikiBaseUrl = base,
+                enWikiBaseUrl = base,
+                lastFmBaseUrl = base
+            )
+            val prefs = AppPreferences()
+            val track = sampleTrack()
+
+            val lyrics = service.fetchMissingLyrics(track, prefs)
+            assertNotNull(lyrics)
+            assertEquals(2, lyrics!!.syncedLines.size)
+            assertEquals("故事的小黄花", lyrics.syncedLines[0].text)
+
+            val coverUrl = service.fetchMissingCoverUrl(track, prefs)
+            assertEquals("https://is1-ssl.mzstatic.com/image/thumb/600x600bb.jpg", coverUrl)
+
+            val artistInfo = service.fetchArtistInfo("周杰伦", prefs)
+            assertNotNull(artistInfo)
+            assertEquals("https://cdn.deezer.com/jay_xl.jpg", artistInfo!!.avatarUrl)
+            assertTrue(artistInfo.bio!!.contains("华语流行音乐"))
+        } finally {
+            server.shutdown()
+        }
+    }
+}

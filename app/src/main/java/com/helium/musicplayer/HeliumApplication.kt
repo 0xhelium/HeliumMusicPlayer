@@ -79,6 +79,12 @@ class AppContainer(context: Context) {
     val deepSeekService: com.helium.musicplayer.data.ai.DeepSeekService =
         com.helium.musicplayer.data.ai.DeepSeekService(baseHttpClient = httpClient)
 
+    val metadataEnrichmentService: com.helium.musicplayer.data.metadata.MetadataEnrichmentService =
+        com.helium.musicplayer.data.metadata.MetadataEnrichmentService(
+            httpClient = httpClient,
+            cacheDao = database.libraryCacheDao()
+        )
+
     val playbackController: PlaybackController = PlaybackController(
         context = appContext,
         libraryRepository = libraryRepository,
@@ -87,6 +93,7 @@ class AppContainer(context: Context) {
         audioCacheManager = audioCacheManager,
         httpClient = httpClient,
         deepSeekService = deepSeekService,
+        metadataEnrichmentService = metadataEnrichmentService,
         cacheDao = database.libraryCacheDao()
     )
 }

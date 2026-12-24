@@ -43,6 +43,7 @@ class PlaybackController(
     private val audioCacheManager: AudioCacheManager? = null,
     private val httpClient: okhttp3.OkHttpClient? = null,
     private val deepSeekService: com.helium.musicplayer.data.ai.DeepSeekService? = null,
+    private val metadataEnrichmentService: com.helium.musicplayer.data.metadata.MetadataEnrichmentService? = null,
     private val cacheDao: com.helium.musicplayer.data.db.LibraryCacheDao? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -54,6 +55,7 @@ class PlaybackController(
     private var connectJob: Job? = null
     private var progressJob: Job? = null
     private var lyricsJob: Job? = null
+    private var coverEnrichJob: Job? = null
     private var translateJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var persistJob: Job? = null
@@ -74,12 +76,15 @@ class PlaybackController(
     }
     private var activeQueue: List<Track> = emptyList()
     private var libraryCatalogSnapshot: List<Track> = emptyList()
+    private var latestPreferences: com.helium.musicplayer.data.AppPreferences =
+        com.helium.musicplayer.data.AppPreferences()
     private var replayGainMode: ReplayGainMode = ReplayGainMode.TRACK
     private var baseLinearVolume: Float = 1f
     private var crossfadeDurationSec: Int = 0
     private var autoplayEnabled: Boolean = true
     private var offlineModeEnabled: Boolean = false
     private var bluetoothLyricsEnabled: Boolean = false
+    private var playbackSpeed: Float = 1.0f
     private var lastPushedBtLyric: String? = null
     private var stopAfterCurrentTrack: Boolean = false
     private var restoredOnce: Boolean = false
@@ -133,6 +138,7 @@ class PlaybackController(
             }
             maybeRestoreLongTrackResume(current)
             loadLyricsFor(current)
+            maybeEnrichMissingCover(current)
             maybeTriggerAutoplayIfNeeded(current)
             if (!offlineModeEnabled && current.sourceType == SourceType.NAVIDROME) {
                 scope.launch(Dispatchers.IO) {
@@ -162,18 +168,39 @@ class PlaybackController(
         scope.launch {
             configStore.preferencesFlow.collect { prefs ->
                 val prevBt = bluetoothLyricsEnabled
+                latestPreferences = prefs
                 replayGainMode = prefs.replayGainMode
                 bluetoothLyricsEnabled = prefs.bluetoothLyricsEnabled
                 crossfadeDurationSec = prefs.crossfadeDurationSec
                 autoplayEnabled = prefs.autoplayEnabled
                 offlineModeEnabled = prefs.offlineModeEnabled
-                _state.update { it.copy(autoplayEnabled = prefs.autoplayEnabled) }
+                playbackSpeed = prefs.playbackSpeed
+                controller?.setPlaybackSpeed(playbackSpeed)
+                _state.update {
+                    it.copy(
+                        autoplayEnabled = prefs.autoplayEnabled,
+                        playbackSpeed = prefs.playbackSpeed
+                    )
+                }
                 applyReplayGain(_state.value.currentTrack)
                 if (prevBt && !bluetoothLyricsEnabled) {
                     restoreCurrentTrackMetadataTitle()
                 }
             }
         }
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.5f, 2.0f)
+        playbackSpeed = clamped
+        controller?.setPlaybackSpeed(clamped)
+        _state.update { it.copy(playbackSpeed = clamped) }
+        scope.launch { configStore.setPlaybackSpeed(clamped) }
+    }
+
+    fun clearEnrichedCache() {
+        lyricsCache.clear()
+        loadedLyricsTrackId = null
     }
 
     fun connect() {
@@ -187,6 +214,7 @@ class PlaybackController(
                 val mc = MediaController.Builder(context, token).buildAsync().await()
                 controller = mc
                 mc.addListener(playerListener)
+                mc.setPlaybackSpeed(playbackSpeed)
                 if (!restoredOnce && mc.mediaItemCount == 0) {
                     restoredOnce = true
                     restoreSavedPlayback(mc)
@@ -229,6 +257,7 @@ class PlaybackController(
             val mc = ensureController() ?: return@launch
             val savedResumeMs = resolveResumePositionMs(targetTrack)
             mc.setMediaItems(tracks.map { it.toMediaItem() }, safeIndex, savedResumeMs)
+            mc.setPlaybackSpeed(playbackSpeed)
             mc.prepare()
             applyReplayGain(targetTrack)
             mc.volume = 0.05f
@@ -250,6 +279,7 @@ class PlaybackController(
                 )
             }
             loadLyricsFor(targetTrack)
+            maybeEnrichMissingCover(targetTrack)
             maybeTriggerAutoplayIfNeeded(targetTrack)
             if (!offlineModeEnabled && targetTrack.sourceType == SourceType.NAVIDROME) {
                 launch(Dispatchers.IO) {
@@ -900,6 +930,69 @@ class PlaybackController(
         return activeQueue.getOrNull(idx)
     }
 
+    fun rematchCurrentTrackMetadata(onFeedback: (String) -> Unit = {}) {
+        val track = _state.value.currentTrack ?: return
+        val enricher = metadataEnrichmentService ?: return
+        lyricsCache.remove(track.id)
+        loadedLyricsTrackId = null
+        scope.launch {
+            _state.update { it.copy(isLoadingLyrics = true) }
+            val newCover = enricher.fetchMissingCoverUrl(track, latestPreferences, forceRefresh = true)
+            val newLyrics = enricher.fetchMissingLyrics(track, latestPreferences, forceRefresh = true)
+            if (!newCover.isNullOrBlank()) {
+                applyEnrichedCoverToQueue(track.id, newCover)
+            }
+            if (newLyrics != null && !newLyrics.isEmpty) {
+                lyricsCache[track.id] = newLyrics
+                loadedLyricsTrackId = track.id
+                if (_state.value.currentTrack?.id == track.id) {
+                    _state.update {
+                        it.copy(
+                            lyrics = newLyrics,
+                            isLoadingLyrics = false,
+                            hasAiTranslation = newLyrics.syncedLines.any { l -> !l.secondaryText.isNullOrBlank() }
+                        )
+                    }
+                }
+            } else {
+                loadLyricsFor(track)
+            }
+            val parts = buildList {
+                if (!newCover.isNullOrBlank()) add("封面")
+                if (newLyrics != null && !newLyrics.isEmpty) add("歌词")
+            }
+            onFeedback(
+                if (parts.isNotEmpty()) "已从公开接口补全：${parts.joinToString("、")}"
+                else "暂未在公开接口匹配到更多元数据"
+            )
+        }
+    }
+
+    private fun maybeEnrichMissingCover(track: Track) {
+        if (!track.coverArtUrl.isNullOrBlank()) return
+        val enricher = metadataEnrichmentService ?: return
+        if (!latestPreferences.metadataEnrichEnabled || !latestPreferences.enrichCoversEnabled) return
+        coverEnrichJob?.cancel()
+        coverEnrichJob = scope.launch {
+            val coverUrl = enricher.fetchMissingCoverUrl(track, latestPreferences, forceRefresh = false)
+            if (!coverUrl.isNullOrBlank()) {
+                applyEnrichedCoverToQueue(track.id, coverUrl)
+            }
+        }
+    }
+
+    private fun applyEnrichedCoverToQueue(trackId: String, coverUrl: String) {
+        activeQueue = activeQueue.map {
+            if (it.id == trackId) it.copy(coverArtUrl = coverUrl, coverArtKey = "enriched:$trackId") else it
+        }
+        _state.update { state ->
+            val updatedCurrent = if (state.currentTrack?.id == trackId) {
+                state.currentTrack.copy(coverArtUrl = coverUrl, coverArtKey = "enriched:$trackId")
+            } else state.currentTrack
+            state.copy(currentTrack = updatedCurrent, queue = activeQueue)
+        }
+    }
+
     private fun loadLyricsFor(track: Track) {
         if (loadedLyricsTrackId == track.id && (_state.value.isLoadingLyrics || _state.value.lyrics != null)) {
             return
@@ -920,7 +1013,11 @@ class PlaybackController(
         lyricsJob?.cancel()
         lyricsJob = scope.launch {
             _state.update { it.copy(lyrics = null, isLoadingLyrics = true, hasAiTranslation = false) }
-            val rawResult = libraryRepository.getLyrics(track).getOrNull()
+            val nativeResult = libraryRepository.getLyrics(track).getOrNull()
+                ?.takeUnless { it.isEmpty }
+            // Fallback to open public lyrics APIs (LRCLIB / Custom API) when source has no lyrics
+            val rawResult = nativeResult
+                ?: metadataEnrichmentService?.fetchMissingLyrics(track, latestPreferences, forceRefresh = false)
             // Automatically merge any previously cached AI bilingual translation from Room (0 tokens, instant!)
             var hasTranslation = rawResult?.syncedLines?.any { !it.secondaryText.isNullOrBlank() } == true
             val finalLyrics = if (rawResult != null && rawResult.isSynced && !hasTranslation) {

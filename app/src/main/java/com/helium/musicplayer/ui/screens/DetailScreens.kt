@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.TextButton
@@ -26,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -218,6 +220,7 @@ fun ArtistDetailScreen(
     state: ArtistDetailUiState,
     onBack: () -> Unit,
     onOpenAlbum: (Album) -> Unit,
+    onRefreshArtistInfo: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -241,6 +244,71 @@ fun ArtistDetailScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(vertical = 8.dp)
         ) {
+            val artist = state.artist
+            if (artist != null) {
+                item {
+                    val enrichment = state.enrichment
+                    val avatarUrl = enrichment?.avatarUrl?.takeIf { it.isNotBlank() } ?: artist.coverArtUrl
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(SaltTheme.colors.subBackground)
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            CoverArt(
+                                url = avatarUrl,
+                                contentDescription = artist.name,
+                                cornerRadius = 8.dp,
+                                modifier = Modifier.size(64.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = artist.name,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = buildString {
+                                        append("${state.albums.size} 张专辑")
+                                        enrichment?.sourceName?.let { append(" · 元数据来源：$it") }
+                                    },
+                                    color = SaltTheme.colors.subText,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Text(
+                                text = if (state.isLoadingEnrichment) "匹配中..." else "补全简介",
+                                color = SaltTheme.colors.highlight,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(SaltTheme.colors.highlight.copy(alpha = 0.14f))
+                                    .clickable(enabled = !state.isLoadingEnrichment, onClick = onRefreshArtistInfo)
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                            )
+                        }
+                        enrichment?.bio?.takeIf { it.isNotBlank() }?.let { bio ->
+                            Text(
+                                text = bio,
+                                color = SaltTheme.colors.subText,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+            }
+
             itemsIndexed(state.albums, key = { _, a -> a.id }) { index, album ->
                 Column(
                     modifier = Modifier

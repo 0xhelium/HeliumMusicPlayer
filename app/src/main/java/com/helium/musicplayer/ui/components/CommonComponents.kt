@@ -210,6 +210,12 @@ fun SourceChipBadge(
             Color(0xFF26A69A),
             Icons.Rounded.Folder
         )
+
+        SourceType.GOOGLE_DRIVE -> Triple(
+            Color(0xFF0F9D58).copy(alpha = 0.14f),
+            Color(0xFF0F9D58),
+            Icons.Rounded.Cloud
+        )
     }
     Row(
         modifier = modifier

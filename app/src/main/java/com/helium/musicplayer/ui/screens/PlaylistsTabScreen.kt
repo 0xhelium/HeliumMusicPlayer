@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -60,6 +61,7 @@ fun PlaylistsTabScreen(
     playlists: List<Playlist>,
     writableSources: List<Pair<String, String>>,
     hasDeepSeekConfigured: Boolean,
+    onOpenSearch: () -> Unit = {},
     onOpenPlaylist: (Playlist) -> Unit,
     onCreatePlaylist: (String, String) -> Unit,
     onPlayMix: (MixKind) -> Unit,
@@ -90,6 +92,13 @@ fun PlaylistsTabScreen(
                     text = "${playlists.size} 个在线歌单 · 4 个智能混音 · DeepSeek AI",
                     color = SaltTheme.colors.subText,
                     style = SaltTheme.textStyles.sub
+                )
+            }
+            IconButton(onClick = onOpenSearch) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = "搜索",
+                    tint = SaltTheme.colors.text
                 )
             }
             if (writableSources.isNotEmpty()) {
