@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.helium.musicplayer.core.model.Track
 import com.helium.musicplayer.ui.AiPlaylistUiState
 import com.moriafly.salt.ui.Button
@@ -279,11 +280,35 @@ fun AiPlaylistSheet(
                 }
             }
 
+            var showDiagnosticDialog by remember { mutableStateOf(false) }
+
             state.error?.let { err ->
-                ItemInfo(
-                    text = err,
-                    infoType = ItemInfoType.Warning
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ItemInfo(
+                        text = err,
+                        infoType = ItemInfoType.Warning
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        Text(
+                            text = "查看详细诊断日志",
+                            color = SaltTheme.colors.highlight,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(chipShape)
+                                .background(SaltTheme.colors.highlight.copy(alpha = 0.12f))
+                                .clickable { showDiagnosticDialog = true }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+
+            if (showDiagnosticDialog) {
+                AiDiagnosticsLogDialog(onDismiss = { showDiagnosticDialog = false })
             }
 
             state.savedBanner?.let { msg ->
@@ -531,3 +556,111 @@ fun AiPlaylistSheet(
         }
     }
 }
+
+@Composable
+fun AiDiagnosticsLogDialog(
+    onDismiss: () -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val logs by com.helium.musicplayer.data.ai.DeepSeekService.diagnosticLogs.collectAsStateWithLifecycle()
+    var copiedHint by remember { mutableStateOf(false) }
+
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SaltTheme.colors.subBackground,
+        shape = RoundedCornerShape(8.dp),
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("AI 调用诊断日志", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text(
+                    text = "${logs.size} 条",
+                    color = SaltTheme.colors.subText,
+                    fontSize = 12.sp
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (copiedHint) {
+                    Text(
+                        text = "已复制全部日志到剪贴板（不含 API Key）",
+                        color = SaltTheme.colors.highlight,
+                        fontSize = 11.sp
+                    )
+                }
+                if (logs.isEmpty()) {
+                    Text(
+                        text = "暂无 AI 调用记录。触发 AI 歌单或场景电台分类后，此处会记录接口地址、HTTP 状态、截断原因与原始返回片段。",
+                        color = SaltTheme.colors.subText,
+                        fontSize = 12.sp
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 340.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        itemsIndexed(logs) { _, entry ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(SaltTheme.colors.background)
+                                    .border(
+                                        Dp.Hairline,
+                                        if (entry.success) SaltTheme.colors.stroke else androidx.compose.ui.graphics.Color(0xFFE53935).copy(alpha = 0.5f),
+                                        RoundedCornerShape(6.dp)
+                                    )
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = entry.formatText(),
+                                    fontSize = 11.sp,
+                                    color = SaltTheme.colors.text
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (logs.isNotEmpty()) {
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                            val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                            clipboard?.setPrimaryClip(
+                                android.content.ClipData.newPlainText(
+                                    "Helium AI Log",
+                                    com.helium.musicplayer.data.ai.DeepSeekService.formatAllDiagnosticLogs()
+                                )
+                            )
+                            copiedHint = true
+                        }
+                    ) {
+                        Text("复制全部", color = SaltTheme.colors.highlight)
+                    }
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                            com.helium.musicplayer.data.ai.DeepSeekService.clearDiagnosticLogs()
+                            copiedHint = false
+                        }
+                    ) {
+                        Text("清空", color = SaltTheme.colors.subText)
+                    }
+                }
+                androidx.compose.material3.TextButton(onClick = onDismiss) {
+                    Text("关闭", color = SaltTheme.colors.text)
+                }
+            }
+        }
+    )
+}
+

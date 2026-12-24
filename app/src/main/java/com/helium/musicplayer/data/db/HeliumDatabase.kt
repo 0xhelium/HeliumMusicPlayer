@@ -308,6 +308,9 @@ interface LibraryCacheDao {
     @Query("DELETE FROM track_metadata_enrichment")
     suspend fun clearAllTrackMetadata()
 
+    @Query("SELECT * FROM artist_metadata_enrichment")
+    fun observeAllArtistMetadata(): Flow<List<ArtistMetadataEnrichmentEntity>>
+
     @Query("SELECT * FROM artist_metadata_enrichment WHERE artistKey = :artistKey")
     suspend fun getArtistMetadata(artistKey: String): ArtistMetadataEnrichmentEntity?
 

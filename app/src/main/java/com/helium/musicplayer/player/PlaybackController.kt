@@ -84,8 +84,10 @@ class PlaybackController(
     private var autoplayEnabled: Boolean = true
     private var offlineModeEnabled: Boolean = false
     private var bluetoothLyricsEnabled: Boolean = false
+    private var vivoOriginOsCardEnabled: Boolean = true
     private var playbackSpeed: Float = 1.0f
     private var lastPushedBtLyric: String? = null
+    private var lastVivoLyricsPushMs: Long = 0L
     private var stopAfterCurrentTrack: Boolean = false
     private var restoredOnce: Boolean = false
 
@@ -168,9 +170,11 @@ class PlaybackController(
         scope.launch {
             configStore.preferencesFlow.collect { prefs ->
                 val prevBt = bluetoothLyricsEnabled
+                val prevVivo = vivoOriginOsCardEnabled
                 latestPreferences = prefs
                 replayGainMode = prefs.replayGainMode
                 bluetoothLyricsEnabled = prefs.bluetoothLyricsEnabled
+                vivoOriginOsCardEnabled = prefs.vivoOriginOsCardEnabled
                 crossfadeDurationSec = prefs.crossfadeDurationSec
                 autoplayEnabled = prefs.autoplayEnabled
                 offlineModeEnabled = prefs.offlineModeEnabled
@@ -185,6 +189,10 @@ class PlaybackController(
                 applyReplayGain(_state.value.currentTrack)
                 if (prevBt && !bluetoothLyricsEnabled) {
                     restoreCurrentTrackMetadataTitle()
+                }
+                if (prevVivo != vivoOriginOsCardEnabled) {
+                    refreshVivoSessionMetadata()
+                    if (vivoOriginOsCardEnabled) pushVivoLyricsNow(force = true)
                 }
             }
         }
@@ -426,6 +434,7 @@ class PlaybackController(
         val mc = controller ?: return
         mc.shuffleModeEnabled = !mc.shuffleModeEnabled
         syncFromPlayer(mc)
+        refreshVivoSessionMetadata()
         schedulePersistSnapshot()
     }
 
@@ -437,6 +446,7 @@ class PlaybackController(
             else -> Player.REPEAT_MODE_OFF
         }
         syncFromPlayer(mc)
+        refreshVivoSessionMetadata()
         schedulePersistSnapshot()
     }
 
@@ -508,6 +518,9 @@ class PlaybackController(
                     if (it.id == trackId) it.copy(isStarred = starred) else it
                 }
             )
+        }
+        if (_state.value.currentTrack?.id == trackId) {
+            refreshVivoSessionMetadata()
         }
     }
 
@@ -594,6 +607,9 @@ class PlaybackController(
                     maybePrefetchUpcoming(mc, pos, dur)
                     maybeApplyCrossfadeOut(mc, pos, dur)
                     tick++
+                    if (tick % 16 == 0 && mc.isPlaying) {
+                        pushVivoLyricsNow(force = false)
+                    }
                     if (tick % 40 == 0 && mc.isPlaying) {
                         schedulePersistSnapshot()
                         maybePersistLongTrackResume(pos, dur)
@@ -953,6 +969,7 @@ class PlaybackController(
                             hasAiTranslation = newLyrics.syncedLines.any { l -> !l.secondaryText.isNullOrBlank() }
                         )
                     }
+                    pushVivoLyricsNow(force = true)
                 }
             } else {
                 loadLyricsFor(track)
@@ -1008,6 +1025,7 @@ class PlaybackController(
                     hasAiTranslation = cached?.syncedLines?.any { line -> !line.secondaryText.isNullOrBlank() } == true
                 )
             }
+            pushVivoLyricsNow(force = true)
             return
         }
         lyricsJob?.cancel()
@@ -1046,15 +1064,69 @@ class PlaybackController(
                         hasAiTranslation = hasTranslation
                     )
                 }
+                pushVivoLyricsNow(force = true)
             }
         }
     }
 
+    fun refreshVivoSessionMetadata() {
+        val mc = controller ?: return
+        val track = _state.value.currentTrack ?: return
+        val currentIdx = mc.currentMediaItemIndex
+        val currentItem = mc.currentMediaItem ?: return
+        val updatedExtras = android.os.Bundle().apply {
+            currentItem.mediaMetadata.extras?.let { putAll(it) }
+            if (vivoOriginOsCardEnabled) {
+                VivoOriginOsCard.applyMetadataExtras(this, mc.shuffleModeEnabled, mc.repeatMode)
+            } else {
+                remove(VivoOriginOsCard.KEY_SUPPORT_EVENT)
+                remove(VivoOriginOsCard.KEY_LOOP_MODE)
+            }
+        }
+        val updatedMeta = currentItem.mediaMetadata.buildUpon()
+            .setUserRating(androidx.media3.common.HeartRating(track.isStarred))
+            .setExtras(updatedExtras)
+            .build()
+        runCatching {
+            mc.replaceMediaItem(
+                currentIdx,
+                currentItem.buildUpon().setMediaMetadata(updatedMeta).build()
+            )
+        }
+    }
+
+    private fun pushVivoLyricsNow(force: Boolean) {
+        if (!vivoOriginOsCardEnabled) return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastVivoLyricsPushMs < VivoOriginOsCard.LYRICS_RESEND_INTERVAL_MS - 300L) {
+            return
+        }
+        val stateVal = _state.value
+        val track = stateVal.currentTrack ?: return
+        val lrc = VivoOriginOsCard.formatLyricsAsLrc(stateVal.lyrics) ?: return
+        lastVivoLyricsPushMs = now
+        HeliumPlaybackService.pushVivoLyrics(track.id, lrc)
+    }
+
     private fun Track.toMediaItem(): MediaItem {
+        val extras = android.os.Bundle().apply {
+            if (vivoOriginOsCardEnabled) {
+                val shuffle = controller?.shuffleModeEnabled ?: _state.value.shuffleEnabled
+                val repeat = controller?.repeatMode ?: when (_state.value.repeatMode) {
+                    RepeatMode.ALL -> Player.REPEAT_MODE_ALL
+                    RepeatMode.ONE -> Player.REPEAT_MODE_ONE
+                    RepeatMode.OFF -> Player.REPEAT_MODE_OFF
+                }
+                VivoOriginOsCard.applyMetadataExtras(this, shuffle, repeat)
+            }
+        }
         val metadataBuilder = MediaMetadata.Builder()
             .setTitle(title)
             .setArtist(artist)
+            .setSubtitle(artist)
             .setAlbumTitle(album)
+            .setUserRating(androidx.media3.common.HeartRating(isStarred))
+            .setExtras(extras)
         coverArtUrl?.let { url ->
             runCatching { Uri.parse(url) }.getOrNull()?.let { metadataBuilder.setArtworkUri(it) }
         }

@@ -105,11 +105,13 @@ fun LibraryScreen(
     preferences: AppPreferences,
     libraryState: LibraryUiState,
     moodTagBuckets: Map<String, List<Track>> = emptyMap(),
+    artistAvatarMap: Map<String, String> = emptyMap(),
     currentTrackId: String?,
     activeDownloads: Map<String, Float>,
     writablePlaylistSources: List<Pair<String, String>>,
     hasLocalAudioPermission: Boolean,
     onOpenSearch: () -> Unit = {},
+    onEnsureArtistAvatar: (Artist) -> Unit = {},
     onRequestLocalPermission: () -> Unit,
     onRefresh: () -> Unit,
     onLoadMoreTracks: () -> Unit,
@@ -336,8 +338,10 @@ fun LibraryScreen(
 
                     LibraryTab.ARTISTS -> ArtistsListContent(
                         artists = libraryState.artists,
+                        artistAvatarMap = artistAvatarMap,
                         showAddServerAction = showAddServerAction,
                         onOpenArtist = onOpenArtist,
+                        onEnsureArtistAvatar = onEnsureArtistAvatar,
                         onAddServer = onAddServer
                     )
 
@@ -861,8 +865,10 @@ private fun AlbumsGridContent(
 @Composable
 private fun ArtistsListContent(
     artists: List<Artist>,
+    artistAvatarMap: Map<String, String> = emptyMap(),
     showAddServerAction: Boolean,
     onOpenArtist: (Artist) -> Unit,
+    onEnsureArtistAvatar: (Artist) -> Unit = {},
     onAddServer: () -> Unit
 ) {
     if (artists.isEmpty()) {
@@ -896,6 +902,12 @@ private fun ArtistsListContent(
             contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp, end = 24.dp)
         ) {
             itemsIndexed(artists, key = { _, a -> a.id }) { index, artist ->
+                val artistKey = artist.name.trim().lowercase()
+                val avatarUrl = artistAvatarMap[artistKey]?.takeIf { it.isNotBlank() }
+                    ?: artist.coverArtUrl?.takeIf { it.isNotBlank() }
+                LaunchedEffect(artistKey) {
+                    onEnsureArtistAvatar(artist)
+                }
                 Column(
                     modifier = Modifier
                         .padding(horizontal = 12.dp)
@@ -905,21 +917,31 @@ private fun ArtistsListContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { onOpenArtist(artist) }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(RoundedCornerShape(21.dp))
-                                .background(SaltTheme.colors.highlight.copy(alpha = 0.12f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Person,
-                                contentDescription = null,
-                                tint = SaltTheme.colors.highlight
+                        if (!avatarUrl.isNullOrBlank()) {
+                            CoverArt(
+                                url = avatarUrl,
+                                cacheKey = "artist_avatar:$artistKey:$avatarUrl",
+                                contentDescription = artist.name,
+                                cornerRadius = 22.dp,
+                                modifier = Modifier.size(44.dp)
                             )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(SaltTheme.colors.highlight.copy(alpha = 0.12f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Person,
+                                    contentDescription = null,
+                                    tint = SaltTheme.colors.highlight
+                                )
+                            }
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {

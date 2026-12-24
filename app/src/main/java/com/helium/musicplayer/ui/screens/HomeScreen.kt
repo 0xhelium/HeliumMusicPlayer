@@ -102,6 +102,7 @@ fun HomeScreen(
     moodTagBuckets: Map<String, List<Track>> = emptyMap(),
     taggedTrackCount: Int = 0,
     isTaggingMoods: Boolean = false,
+    moodTagError: String? = null,
     currentTrackId: String?,
     onOpenSearch: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -125,6 +126,7 @@ fun HomeScreen(
 ) {
     var arrivalMode by remember { mutableStateOf(0) } // 0 = 入库, 1 = 收藏
     var inspectedBucket by remember { mutableStateOf<Pair<String, List<Track>>?>(null) }
+    var showAiLogDialog by remember { mutableStateOf(false) }
 
     val enabledServers = preferences.servers.filter { it.enabled }
     val primaryServer = enabledServers.firstOrNull { it.id == preferences.selectedSourceFilter }
@@ -444,6 +446,42 @@ fun HomeScreen(
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
+                        }
+                    }
+
+                    if (!moodTagError.isNullOrBlank()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp)
+                                .clip(cardShape)
+                                .background(Color(0xFFE53935).copy(alpha = 0.08f))
+                                .border(Dp.Hairline, Color(0xFFE53935).copy(alpha = 0.35f), cardShape)
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "场景分类失败：$moodTagError",
+                                color = SaltTheme.colors.text,
+                                fontSize = 12.sp
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "查看诊断日志",
+                                    color = SaltTheme.colors.highlight,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(SaltTheme.colors.highlight.copy(alpha = 0.14f))
+                                        .clickable { showAiLogDialog = true }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
                         }
                     }
 
@@ -815,6 +853,12 @@ fun HomeScreen(
     }
 
     // Smart bucket bottom sheet inspection
+    if (showAiLogDialog) {
+        com.helium.musicplayer.ui.components.AiDiagnosticsLogDialog(
+            onDismiss = { showAiLogDialog = false }
+        )
+    }
+
     inspectedBucket?.let { (bucketTitle, tracks) ->
         ModalBottomSheet(
             onDismissRequest = { inspectedBucket = null },
