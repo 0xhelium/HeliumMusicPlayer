@@ -32,10 +32,19 @@ data class AppPreferences(
     val dynamicPlayerBackground: Boolean = true,
     val replayGainMode: ReplayGainMode = ReplayGainMode.TRACK,
     val bluetoothLyricsEnabled: Boolean = false,
-    val streamCacheLimitMb: Int = 1024
+    val streamCacheLimitMb: Int = 1024,
+    val deepSeekApiKey: String = "",
+    val deepSeekBaseUrl: String = DEFAULT_DEEPSEEK_BASE_URL,
+    val deepSeekModel: String = DEFAULT_DEEPSEEK_MODEL,
+    val deepSeekCandidateLimit: Int = DEFAULT_DEEPSEEK_CANDIDATE_LIMIT
 ) {
+    val hasDeepSeekConfigured: Boolean get() = deepSeekApiKey.isNotBlank()
+
     companion object {
         const val SOURCE_FILTER_ALL = "all"
+        const val DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+        const val DEFAULT_DEEPSEEK_MODEL = "deepseek-chat"
+        const val DEFAULT_DEEPSEEK_CANDIDATE_LIMIT = 450
     }
 }
 
@@ -57,6 +66,10 @@ class ServerConfigStore(private val context: Context) {
         val BLUETOOTH_LYRICS = booleanPreferencesKey("bluetooth_lyrics")
         val STREAM_CACHE_LIMIT_MB = intPreferencesKey("stream_cache_limit_mb")
         val PLAYBACK_SNAPSHOT_JSON = stringPreferencesKey("playback_snapshot_json")
+        val DEEPSEEK_API_KEY = stringPreferencesKey("deepseek_api_key")
+        val DEEPSEEK_BASE_URL = stringPreferencesKey("deepseek_base_url")
+        val DEEPSEEK_MODEL = stringPreferencesKey("deepseek_model")
+        val DEEPSEEK_CANDIDATE_LIMIT = intPreferencesKey("deepseek_candidate_limit")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.heliumDataStore.data.map { prefs ->
@@ -80,7 +93,14 @@ class ServerConfigStore(private val context: Context) {
             dynamicPlayerBackground = prefs[Keys.DYNAMIC_PLAYER_BG] ?: true,
             replayGainMode = replayGainMode,
             bluetoothLyricsEnabled = prefs[Keys.BLUETOOTH_LYRICS] ?: false,
-            streamCacheLimitMb = prefs[Keys.STREAM_CACHE_LIMIT_MB] ?: 1024
+            streamCacheLimitMb = prefs[Keys.STREAM_CACHE_LIMIT_MB] ?: 1024,
+            deepSeekApiKey = prefs[Keys.DEEPSEEK_API_KEY].orEmpty(),
+            deepSeekBaseUrl = prefs[Keys.DEEPSEEK_BASE_URL]
+                ?.takeIf { it.isNotBlank() } ?: AppPreferences.DEFAULT_DEEPSEEK_BASE_URL,
+            deepSeekModel = prefs[Keys.DEEPSEEK_MODEL]
+                ?.takeIf { it.isNotBlank() } ?: AppPreferences.DEFAULT_DEEPSEEK_MODEL,
+            deepSeekCandidateLimit = (prefs[Keys.DEEPSEEK_CANDIDATE_LIMIT]
+                ?: AppPreferences.DEFAULT_DEEPSEEK_CANDIDATE_LIMIT).coerceIn(150, 500)
         )
     }
 
@@ -133,6 +153,23 @@ class ServerConfigStore(private val context: Context) {
 
     suspend fun setStreamCacheLimitMb(limitMb: Int) {
         context.heliumDataStore.edit { it[Keys.STREAM_CACHE_LIMIT_MB] = limitMb }
+    }
+
+    suspend fun updateDeepSeekConfig(
+        apiKey: String,
+        baseUrl: String,
+        model: String,
+        candidateLimit: Int
+    ) {
+        context.heliumDataStore.edit { prefs ->
+            prefs[Keys.DEEPSEEK_API_KEY] = apiKey.trim()
+            prefs[Keys.DEEPSEEK_BASE_URL] = baseUrl.trim()
+                .trimEnd('/')
+                .ifBlank { AppPreferences.DEFAULT_DEEPSEEK_BASE_URL }
+            prefs[Keys.DEEPSEEK_MODEL] = model.trim()
+                .ifBlank { AppPreferences.DEFAULT_DEEPSEEK_MODEL }
+            prefs[Keys.DEEPSEEK_CANDIDATE_LIMIT] = candidateLimit.coerceIn(150, 500)
+        }
     }
 
     suspend fun savePlaybackSnapshot(snapshot: SavedPlaybackSnapshot) {

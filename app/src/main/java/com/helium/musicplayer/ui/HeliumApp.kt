@@ -59,6 +59,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.helium.musicplayer.core.model.ServerConfig
 import com.helium.musicplayer.core.model.Track
 import com.helium.musicplayer.ui.components.AddToPlaylistSheet
+import com.helium.musicplayer.ui.components.AiPlaylistSheet
 import com.helium.musicplayer.ui.components.AudioSpecsDialog
 import com.helium.musicplayer.ui.components.MiniPlayerBar
 import com.helium.musicplayer.ui.components.formatFileSize
@@ -109,11 +110,14 @@ fun HeliumApp(viewModel: HeliumViewModel) {
     val streamCacheSizeBytes by viewModel.streamCacheSizeBytes.collectAsStateWithLifecycle()
     val coverCacheSizeBytes by viewModel.coverCacheSizeBytes.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val aiPlaylistState by viewModel.aiPlaylistState.collectAsStateWithLifecycle()
+    val aiInsightState by viewModel.aiInsightState.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
 
     var currentTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
     var subRouteStack by remember { mutableStateOf<List<SubRoute>>(emptyList()) }
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
+    var showAiPlaylistSheet by remember { mutableStateOf(false) }
     var specsDialogTrack by remember { mutableStateOf<Track?>(null) }
     var playlistPickerTrack by remember { mutableStateOf<Track?>(null) }
 
@@ -246,6 +250,12 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                 onClearStreamCache = { viewModel.clearStreamCache() },
                                 onClearCoverCache = { viewModel.clearCoverCache() },
                                 onClearAllOffline = { viewModel.clearAllOfflineDownloads() },
+                                onSaveDeepSeekConfig = { apiKey, baseUrl, model, limit ->
+                                    viewModel.updateDeepSeekConfig(apiKey, baseUrl, model, limit)
+                                },
+                                onTestDeepSeekConnection = { apiKey, baseUrl, model ->
+                                    viewModel.testDeepSeekConnection(apiKey, baseUrl, model)
+                                },
                                 updateState = updateState,
                                 onCheckForUpdates = { viewModel.checkForUpdates(manual = true) }
                             )
@@ -309,6 +319,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                 preferences = preferences,
                                 libraryState = libraryState,
                                 dashboardState = homeDashboardState,
+                                aiInsightState = aiInsightState,
                                 currentTrackId = playbackState.currentTrack?.id,
                                 onOpenSearch = { pushRoute(SubRoute.Search) },
                                 onOpenSettings = { pushRoute(SubRoute.Settings) },
@@ -319,6 +330,8 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                 },
                                 onNavigatePlaylistsTab = { currentTab = MainTab.PLAYLISTS },
                                 onPlayMix = { viewModel.playMix(it) },
+                                onOpenAiPlaylist = { showAiPlaylistSheet = true },
+                                onGenerateAiInsight = { viewModel.generateAiListeningInsight() },
                                 onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
                                 onToggleStar = { viewModel.toggleStarred(it) },
                                 onOpenAlbum = { album ->
@@ -377,12 +390,14 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                             MainTab.PLAYLISTS -> PlaylistsTabScreen(
                                 playlists = libraryState.playlists,
                                 writableSources = viewModel.getWritablePlaylistSources(),
+                                hasDeepSeekConfigured = preferences.hasDeepSeekConfigured,
                                 onOpenPlaylist = { playlist ->
                                     viewModel.openPlaylist(playlist)
                                     pushRoute(SubRoute.PlaylistDetail)
                                 },
                                 onCreatePlaylist = { sourceId, name -> viewModel.createPlaylist(sourceId, name) },
                                 onPlayMix = { viewModel.playMix(it) },
+                                onOpenAiPlaylist = { showAiPlaylistSheet = true },
                                 onRefresh = { viewModel.refreshLibrary(clearLocalCache = false) }
                             )
                         }
@@ -524,6 +539,24 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                 onSelectPlaylist = { pl -> viewModel.addTrackToPlaylist(pl, track) },
                 onCreateAndAdd = { name -> viewModel.createPlaylist(track.sourceId, name, track) },
                 onDismiss = { playlistPickerTrack = null }
+            )
+        }
+
+        if (showAiPlaylistSheet) {
+            AiPlaylistSheet(
+                state = aiPlaylistState,
+                isConfigured = preferences.hasDeepSeekConfigured,
+                candidateLimit = preferences.deepSeekCandidateLimit,
+                writableSources = viewModel.getWritablePlaylistSources(),
+                onDismiss = { showAiPlaylistSheet = false },
+                onOpenSettings = { pushRoute(SubRoute.Settings) },
+                onGenerate = { scenePrompt, targetCount ->
+                    viewModel.generateAiPlaylist(scenePrompt = scenePrompt, targetCount = targetCount)
+                },
+                onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
+                onSaveToServer = { sourceId, title ->
+                    viewModel.saveAiPlaylistToServer(sourceId = sourceId, customName = title)
+                }
             )
         }
 

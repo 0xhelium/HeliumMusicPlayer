@@ -1,9 +1,13 @@
 package com.helium.musicplayer.ui.screens
 
 import android.graphics.drawable.BitmapDrawable
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +29,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -59,6 +65,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,6 +77,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.palette.graphics.Palette
@@ -93,6 +101,8 @@ import com.moriafly.salt.ui.ItemSwitcher
 import com.moriafly.salt.ui.SaltTheme
 import com.moriafly.salt.ui.Text
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -124,7 +134,9 @@ fun NowPlayingScreen(
 ) {
     val context = LocalContext.current
     val track = playbackState.currentTrack
-    var showLyrics by remember { mutableStateOf(false) }
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
+    val coroutineScope = rememberCoroutineScope()
+    val showLyrics = pagerState.currentPage == 1
     var showQueueSheet by remember { mutableStateOf(false) }
     var showSleepSheet by remember { mutableStateOf(false) }
     var showEqSheet by remember { mutableStateOf(false) }
@@ -264,7 +276,13 @@ fun NowPlayingScreen(
                         }
                     }
                 }
-                IconButton(onClick = { showLyrics = !showLyrics }) {
+                IconButton(
+                    onClick = {
+                        coroutineScope.launch {
+                            pagerState.animateScrollToPage(if (showLyrics) 0 else 1)
+                        }
+                    }
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.Lyrics,
                         contentDescription = "切换歌词",
@@ -295,57 +313,123 @@ fun NowPlayingScreen(
                 return@Column
             }
 
-            // Center stage: Artwork OR Bilingual Synced Lyrics
-            Box(
+            // Center stage: HorizontalPager (Left = Artwork, Right = Synced Lyrics)
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
-                contentAlignment = Alignment.Center
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (!showLyrics) {
-                    CoverArt(
-                        url = track.coverArtUrl,
-                        cacheKey = coverCacheKey,
-                        contentDescription = track.title,
-                        cornerRadius = 10.dp,
-                        modifier = Modifier
-                            .fillMaxWidth(0.84f)
-                            .aspectRatio(1f)
-                            .clickable { showLyrics = true }
-                    )
-                } else {
-                    val activeLyricIndex = remember(
-                        playbackState.lyrics,
-                        playbackState.positionMs,
-                        playbackState.lyricOffsetMs
-                    ) {
-                        val lines = playbackState.lyrics?.syncedLines
-                        if (lines.isNullOrEmpty()) {
-                            0
-                        } else {
-                            val effectivePos = playbackState.positionMs + playbackState.lyricOffsetMs
-                            lines.indexOfLast { it.timestampMs <= effectivePos + 150L }.coerceAtLeast(0)
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                ) { page ->
+                    if (page == 0) {
+                        var coverDragY by remember { mutableFloatStateOf(0f) }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInput(Unit) {
+                                    detectVerticalDragGestures(
+                                        onDragStart = { coverDragY = 0f },
+                                        onVerticalDrag = { _, dragAmount -> coverDragY += dragAmount },
+                                        onDragEnd = {
+                                            when {
+                                                coverDragY < -75f -> showQueueSheet = true
+                                                coverDragY > 100f -> onDismiss()
+                                            }
+                                            coverDragY = 0f
+                                        },
+                                        onDragCancel = { coverDragY = 0f }
+                                    )
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CoverArt(
+                                url = track.coverArtUrl,
+                                cacheKey = coverCacheKey,
+                                contentDescription = track.title,
+                                cornerRadius = 8.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth(0.84f)
+                                    .aspectRatio(1f)
+                                    .clickable {
+                                        coroutineScope.launch { pagerState.animateScrollToPage(1) }
+                                    }
+                            )
                         }
+                    } else {
+                        val activeLyricIndex = remember(
+                            playbackState.lyrics,
+                            playbackState.positionMs,
+                            playbackState.lyricOffsetMs
+                        ) {
+                            val lines = playbackState.lyrics?.syncedLines
+                            if (lines.isNullOrEmpty()) {
+                                0
+                            } else {
+                                val effectivePos = playbackState.positionMs + playbackState.lyricOffsetMs
+                                lines.indexOfLast { it.timestampMs <= effectivePos + 150L }.coerceAtLeast(0)
+                            }
+                        }
+                        LyricsPanel(
+                            trackId = track.id,
+                            lyrics = playbackState.lyrics,
+                            isLoadingLyrics = playbackState.isLoadingLyrics,
+                            activeIndex = activeLyricIndex,
+                            lyricOffsetMs = playbackState.lyricOffsetMs,
+                            onSeekTo = onSeekTo,
+                            onAdjustOffset = onAdjustLyricOffset,
+                            onResetOffset = onResetLyricOffset,
+                            onSwitchToCover = {
+                                coroutineScope.launch { pagerState.animateScrollToPage(0) }
+                            }
+                        )
                     }
-                    LyricsPanel(
-                        trackId = track.id,
-                        lyrics = playbackState.lyrics,
-                        isLoadingLyrics = playbackState.isLoadingLyrics,
-                        activeIndex = activeLyricIndex,
-                        lyricOffsetMs = playbackState.lyricOffsetMs,
-                        onSeekTo = onSeekTo,
-                        onAdjustOffset = onAdjustLyricOffset,
-                        onResetOffset = onResetLyricOffset,
-                        onSwitchToCover = { showLyrics = false }
-                    )
+                }
+
+                // Subtle 2-page indicator (Cover / Lyrics)
+                Row(
+                    modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    repeat(2) { idx ->
+                        val active = pagerState.currentPage == idx
+                        Box(
+                            modifier = Modifier
+                                .width(if (active) 16.dp else 5.dp)
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(
+                                    if (active) SaltTheme.colors.highlight
+                                    else SaltTheme.colors.subText.copy(alpha = 0.35f)
+                                )
+                        )
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
-            // Track metadata + favorite
+            // Track metadata + favorite (supports swipe-up to open queue sheet from both cover & lyrics)
+            var bottomDragY by remember { mutableFloatStateOf(0f) }
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onDragStart = { bottomDragY = 0f },
+                            onVerticalDrag = { _, dragAmount -> bottomDragY += dragAmount },
+                            onDragEnd = {
+                                if (bottomDragY < -65f) showQueueSheet = true
+                                bottomDragY = 0f
+                            },
+                            onDragCancel = { bottomDragY = 0f }
+                        )
+                    },
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
@@ -496,79 +580,113 @@ fun NowPlayingScreen(
                 }
             }
 
-            // Utility strip: Equalizer, Sleep Timer, Specs
-            Row(
+            // Utility strip: Equalizer, Sleep Timer, Specs (also supports swipe-up for queue)
+            var footerDragY by remember { mutableFloatStateOf(0f) }
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 6.dp, bottom = 12.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onDragStart = { footerDragY = 0f },
+                            onVerticalDrag = { _, dragAmount -> footerDragY += dragAmount },
+                            onDragEnd = {
+                                if (footerDragY < -55f) showQueueSheet = true
+                                footerDragY = 0f
+                            },
+                            onDragCancel = { footerDragY = 0f }
+                        )
+                    },
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Row(
                     modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable { showEqSheet = true }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        .fillMaxWidth()
+                        .padding(top = 6.dp, bottom = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Equalizer,
-                        contentDescription = "均衡器",
-                        tint = if (playbackState.equalizer.enabled) SaltTheme.colors.highlight else SaltTheme.colors.subText,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = if (playbackState.equalizer.enabled) "EQ 开" else "均衡器",
-                        color = if (playbackState.equalizer.enabled) SaltTheme.colors.highlight else SaltTheme.colors.subText,
-                        fontSize = 12.sp
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable { showSleepSheet = true }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Bedtime,
-                        contentDescription = "睡眠定时",
-                        tint = if (playbackState.sleepTimer.active) SaltTheme.colors.highlight else SaltTheme.colors.subText,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    val timerLabel = when {
-                        playbackState.sleepTimer.stopAfterCurrentTrack -> "播完本曲"
-                        playbackState.sleepTimer.active -> formatDuration(playbackState.sleepTimer.remainingMs)
-                        else -> "定时关闭"
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { showEqSheet = true }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Equalizer,
+                            contentDescription = "均衡器",
+                            tint = if (playbackState.equalizer.enabled) SaltTheme.colors.highlight else SaltTheme.colors.subText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = if (playbackState.equalizer.enabled) "EQ 开" else "均衡器",
+                            color = if (playbackState.equalizer.enabled) SaltTheme.colors.highlight else SaltTheme.colors.subText,
+                            fontSize = 12.sp
+                        )
                     }
-                    Text(
-                        text = timerLabel,
-                        color = if (playbackState.sleepTimer.active) SaltTheme.colors.highlight else SaltTheme.colors.subText,
-                        fontSize = 12.sp
-                    )
+
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { showSleepSheet = true }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bedtime,
+                            contentDescription = "睡眠定时",
+                            tint = if (playbackState.sleepTimer.active) SaltTheme.colors.highlight else SaltTheme.colors.subText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        val timerLabel = when {
+                            playbackState.sleepTimer.stopAfterCurrentTrack -> "播完本曲"
+                            playbackState.sleepTimer.active -> formatDuration(playbackState.sleepTimer.remainingMs)
+                            else -> "定时关闭"
+                        }
+                        Text(
+                            text = timerLabel,
+                            color = if (playbackState.sleepTimer.active) SaltTheme.colors.highlight else SaltTheme.colors.subText,
+                            fontSize = 12.sp
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { showSpecsDialog = true }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Info,
+                            contentDescription = "规格",
+                            tint = SaltTheme.colors.subText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "音质规格",
+                            color = SaltTheme.colors.subText,
+                            fontSize = 12.sp
+                        )
+                    }
                 }
 
-                Row(
+                Box(
                     modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable { showSpecsDialog = true }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable { showQueueSheet = true }
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Info,
-                        contentDescription = "规格",
-                        tint = SaltTheme.colors.subText,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = "音质规格",
-                        color = SaltTheme.colors.subText,
-                        fontSize = 12.sp
+                    Box(
+                        modifier = Modifier
+                            .width(34.dp)
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(SaltTheme.colors.subText.copy(alpha = 0.35f))
                     )
                 }
             }
@@ -938,8 +1056,17 @@ private fun LyricsPanel(
 
                 lyrics.isSynced -> {
                     val listState = remember(trackId) { androidx.compose.foundation.lazy.LazyListState() }
+                    var selectedLineIndex by remember(trackId) { mutableStateOf<Int?>(null) }
 
-                    LaunchedEffect(trackId, activeIndex) {
+                    LaunchedEffect(selectedLineIndex) {
+                        if (selectedLineIndex != null) {
+                            delay(4500L)
+                            selectedLineIndex = null
+                        }
+                    }
+
+                    LaunchedEffect(trackId, activeIndex, selectedLineIndex) {
+                        if (selectedLineIndex != null) return@LaunchedEffect
                         val target = (activeIndex - 2).coerceAtLeast(0)
                         if (target < lyrics.syncedLines.size) {
                             listState.animateScrollToItem(target)
@@ -950,45 +1077,104 @@ private fun LyricsPanel(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(vertical = 48.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         itemsIndexed(
                             items = lyrics.syncedLines,
                             key = { idx, line -> "${idx}_${line.timestampMs}" }
                         ) { index, line ->
                             val isActive = index == activeIndex
+                            val isSelected = index == selectedLineIndex
                             val mainColor by animateColorAsState(
-                                targetValue = if (isActive) SaltTheme.colors.highlight else SaltTheme.colors.subText,
+                                targetValue = if (isActive || isSelected) {
+                                    SaltTheme.colors.highlight
+                                } else {
+                                    SaltTheme.colors.subText
+                                },
                                 animationSpec = tween(220),
                                 label = "lyricMainColor"
                             )
-                            Column(
+                            val rowShape = RoundedCornerShape(6.dp)
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { onSeekTo(line.timestampMs) }
-                                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Text(
-                                    text = line.text,
-                                    color = mainColor,
-                                    fontSize = if (isActive) 19.sp else 16.sp,
-                                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                                    textAlign = TextAlign.Center
-                                )
-                                line.secondaryText?.let { subLine ->
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = subLine,
-                                        color = if (isActive) {
-                                            SaltTheme.colors.text.copy(alpha = 0.85f)
+                                    .clip(rowShape)
+                                    .then(
+                                        if (isSelected) {
+                                            Modifier
+                                                .background(SaltTheme.colors.highlight.copy(alpha = 0.10f))
+                                                .border(
+                                                    width = Dp.Hairline,
+                                                    color = SaltTheme.colors.highlight.copy(alpha = 0.35f),
+                                                    shape = rowShape
+                                                )
                                         } else {
-                                            SaltTheme.colors.subText.copy(alpha = 0.72f)
-                                        },
-                                        fontSize = 13.sp,
-                                        textAlign = TextAlign.Center
+                                            Modifier
+                                        }
                                     )
+                                    .clickable {
+                                        selectedLineIndex = if (isSelected) null else index
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                AnimatedVisibility(
+                                    visible = isSelected,
+                                    enter = fadeIn(tween(150)),
+                                    exit = fadeOut(tween(150))
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .padding(end = 8.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(SaltTheme.colors.highlight)
+                                            .clickable {
+                                                onSeekTo(line.timestampMs)
+                                                selectedLineIndex = null
+                                            }
+                                            .padding(horizontal = 7.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = "跳转到此句",
+                                            tint = SaltTheme.colors.onHighlight,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = formatDuration(line.timestampMs),
+                                            color = SaltTheme.colors.onHighlight,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalAlignment = if (isSelected) Alignment.Start else Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = line.text,
+                                        color = mainColor,
+                                        fontSize = if (isActive) 19.sp else 16.sp,
+                                        fontWeight = if (isActive || isSelected) FontWeight.Bold else FontWeight.Normal,
+                                        textAlign = if (isSelected) TextAlign.Start else TextAlign.Center
+                                    )
+                                    line.secondaryText?.let { subLine ->
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = subLine,
+                                            color = if (isActive || isSelected) {
+                                                SaltTheme.colors.text.copy(alpha = 0.85f)
+                                            } else {
+                                                SaltTheme.colors.subText.copy(alpha = 0.72f)
+                                            },
+                                            fontSize = 13.sp,
+                                            textAlign = if (isSelected) TextAlign.Start else TextAlign.Center
+                                        )
+                                    }
                                 }
                             }
                         }

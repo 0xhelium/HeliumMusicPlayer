@@ -59,9 +59,11 @@ import com.moriafly.salt.ui.UnstableSaltUiApi
 fun PlaylistsTabScreen(
     playlists: List<Playlist>,
     writableSources: List<Pair<String, String>>,
+    hasDeepSeekConfigured: Boolean,
     onOpenPlaylist: (Playlist) -> Unit,
     onCreatePlaylist: (String, String) -> Unit,
     onPlayMix: (MixKind) -> Unit,
+    onOpenAiPlaylist: () -> Unit,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -85,7 +87,7 @@ fun PlaylistsTabScreen(
             Column(modifier = Modifier.weight(1f)) {
                 Text("歌单", fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    text = "${playlists.size} 个在线歌单 · 4 个智能混音",
+                    text = "${playlists.size} 个在线歌单 · 4 个智能混音 · DeepSeek AI",
                     color = SaltTheme.colors.subText,
                     style = SaltTheme.textStyles.sub
                 )
@@ -118,12 +120,44 @@ fun PlaylistsTabScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 20.dp)
         ) {
-            item { ItemOuterTitle(text = "智能混音（每次重新采样）") }
+            item { ItemOuterTitle(text = "智能混音与 AI 策展") }
             item {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 14.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    item {
+                        Column(
+                            modifier = Modifier
+                                .width(152.dp)
+                                .clip(cardShape)
+                                .background(SaltTheme.colors.highlight.copy(alpha = 0.12f))
+                                .border(1.dp, SaltTheme.colors.highlight.copy(alpha = 0.55f), cardShape)
+                                .clickable(onClick = onOpenAiPlaylist)
+                                .padding(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = SaltTheme.colors.highlight,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "AI 智能歌单",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                color = SaltTheme.colors.highlight
+                            )
+                            Text(
+                                text = if (hasDeepSeekConfigured) "DeepSeek 按常听/场景生成" else "点击配置 DeepSeek API",
+                                color = SaltTheme.colors.subText,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                     items(MixKind.entries) { kind ->
                         Column(
                             modifier = Modifier

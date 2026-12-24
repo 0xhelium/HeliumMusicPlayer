@@ -76,6 +76,9 @@ class AppContainer(context: Context) {
     val updateChecker: com.helium.musicplayer.update.GitHubUpdateChecker =
         com.helium.musicplayer.update.GitHubUpdateChecker(httpClient = httpClient)
 
+    val deepSeekService: com.helium.musicplayer.data.ai.DeepSeekService =
+        com.helium.musicplayer.data.ai.DeepSeekService(baseHttpClient = httpClient)
+
     val playbackController: PlaybackController = PlaybackController(
         context = appContext,
         libraryRepository = libraryRepository,
