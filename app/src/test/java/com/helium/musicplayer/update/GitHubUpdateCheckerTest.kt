@@ -82,4 +82,42 @@ class GitHubUpdateCheckerTest {
         assertFalse(info.hasUpdate)
         assertEquals("0.3.0", info.latestVersion)
     }
+
+    @Test
+    fun `checkLatestRelease prefers release apk over debug apk`() = runTest {
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {
+                  "tag_name": "v0.7.0",
+                  "name": "Helium Music Player v0.7.0",
+                  "body": "Release build",
+                  "html_url": "https://github.com/0xhelium/HeliumMusicPlayer/releases/tag/v0.7.0",
+                  "assets": [
+                    {
+                      "name": "HeliumMusicPlayer-v0.7.0-debug.apk",
+                      "browser_download_url": "https://example.com/debug.apk",
+                      "size": 31000000
+                    },
+                    {
+                      "name": "HeliumMusicPlayer-v0.7.0-release.apk",
+                      "browser_download_url": "https://example.com/release.apk",
+                      "size": 24000000
+                    }
+                  ]
+                }
+                """.trimIndent()
+            )
+        )
+
+        val checker = GitHubUpdateChecker(
+            httpClient = OkHttpClient(),
+            apiBaseUrl = server.url("/").toString()
+        )
+        val info = checker.checkLatestRelease("0.6.1").getOrThrow()
+        assertTrue(info.hasUpdate)
+        assertEquals("HeliumMusicPlayer-v0.7.0-release.apk", info.apkFileName)
+        assertEquals("https://example.com/release.apk", info.apkDownloadUrl)
+        assertEquals(24000000L, info.apkSizeBytes)
+    }
 }
