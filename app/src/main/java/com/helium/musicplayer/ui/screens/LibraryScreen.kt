@@ -1,0 +1,873 @@
+package com.helium.musicplayer.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CloudQueue
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.helium.musicplayer.core.model.Album
+import com.helium.musicplayer.core.model.AlbumListType
+import com.helium.musicplayer.core.model.Artist
+import com.helium.musicplayer.core.model.Playlist
+import com.helium.musicplayer.core.model.SourceType
+import com.helium.musicplayer.core.model.Track
+import com.helium.musicplayer.data.AppPreferences
+import com.helium.musicplayer.source.local.LocalMusicSource
+import com.helium.musicplayer.ui.LibraryTab
+import com.helium.musicplayer.ui.LibraryUiState
+import com.helium.musicplayer.ui.components.AlphabetIndexBar
+import com.helium.musicplayer.ui.components.CoverArt
+import com.helium.musicplayer.ui.components.FilterPill
+import com.helium.musicplayer.ui.components.SourceChipBadge
+import com.helium.musicplayer.ui.components.TrackRow
+import com.moriafly.salt.ui.Button
+import com.moriafly.salt.ui.ButtonType
+import com.moriafly.salt.ui.Item
+import com.moriafly.salt.ui.ItemDivider
+import com.moriafly.salt.ui.ItemEdit
+import com.moriafly.salt.ui.ItemInfo
+import com.moriafly.salt.ui.ItemInfoType
+import com.moriafly.salt.ui.RoundedColumn
+import com.moriafly.salt.ui.SaltTheme
+import com.moriafly.salt.ui.Text
+import com.moriafly.salt.ui.UnstableSaltUiApi
+import kotlinx.coroutines.launch
+
+@OptIn(UnstableSaltUiApi::class)
+@Composable
+fun LibraryScreen(
+    preferences: AppPreferences,
+    libraryState: LibraryUiState,
+    currentTrackId: String?,
+    activeDownloads: Map<String, Float>,
+    writablePlaylistSources: List<Pair<String, String>>,
+    hasLocalAudioPermission: Boolean,
+    onRequestLocalPermission: () -> Unit,
+    onRefresh: () -> Unit,
+    onLoadMoreTracks: () -> Unit,
+    onLoadMoreAlbums: () -> Unit,
+    onSelectSourceFilter: (String) -> Unit,
+    onSelectTab: (LibraryTab) -> Unit,
+    onSelectAlbumListType: (AlbumListType) -> Unit,
+    onPlayTracks: (List<Track>, Int) -> Unit,
+    onPlayNext: (Track) -> Unit,
+    onAddToQueue: (Track) -> Unit,
+    onAddToPlaylist: (Track) -> Unit,
+    onDownloadOffline: (Track) -> Unit,
+    onDeleteOffline: (String) -> Unit,
+    onShowSpecs: (Track) -> Unit,
+    onToggleStar: (Track) -> Unit,
+    onOpenAlbum: (Album) -> Unit,
+    onOpenArtist: (Artist) -> Unit,
+    onOpenPlaylist: (Playlist) -> Unit,
+    onCreatePlaylist: (String, String) -> Unit,
+    onAddServer: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(SaltTheme.colors.background)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Helium Music",
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                val remoteCount = preferences.servers.count { it.enabled }
+                Text(
+                    text = buildString {
+                        if (preferences.localEnabled) append("本地音乐")
+                        if (preferences.localEnabled && remoteCount > 0) append(" · ")
+                        if (remoteCount > 0) append("$remoteCount 个远程音乐源")
+                        if (!preferences.localEnabled && remoteCount == 0) append("尚未启用音乐源")
+                    },
+                    color = SaltTheme.colors.subText,
+                    style = SaltTheme.textStyles.sub
+                )
+            }
+            IconButton(onClick = onAddServer) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "添加远程服务器",
+                    tint = SaltTheme.colors.text
+                )
+            }
+            IconButton(onClick = onRefresh) {
+                Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = "刷新曲库",
+                    tint = SaltTheme.colors.text
+                )
+            }
+        }
+
+        // Source switcher pills
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            item {
+                FilterPill(
+                    label = "全部来源",
+                    selected = preferences.selectedSourceFilter == AppPreferences.SOURCE_FILTER_ALL,
+                    onClick = { onSelectSourceFilter(AppPreferences.SOURCE_FILTER_ALL) }
+                )
+            }
+            if (preferences.localEnabled) {
+                item {
+                    FilterPill(
+                        label = "本地音乐",
+                        selected = preferences.selectedSourceFilter == LocalMusicSource.SOURCE_ID,
+                        onClick = { onSelectSourceFilter(LocalMusicSource.SOURCE_ID) }
+                    )
+                }
+            }
+            items(preferences.servers.filter { it.enabled }, key = { it.id }) { server ->
+                FilterPill(
+                    label = server.name.ifBlank { server.type.displayLabel },
+                    selected = preferences.selectedSourceFilter == server.id,
+                    onClick = { onSelectSourceFilter(server.id) }
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            items(LibraryTab.entries) { tab ->
+                val selected = tab == libraryState.selectedTab
+                Column(
+                    modifier = Modifier
+                        .clickable { onSelectTab(tab) }
+                        .padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = tab.label,
+                        color = if (selected) SaltTheme.colors.highlight else SaltTheme.colors.subText,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        fontSize = 15.sp
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(20.dp)
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(
+                                if (selected) SaltTheme.colors.highlight else SaltTheme.colors.background
+                            )
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        if (preferences.localEnabled && !hasLocalAudioPermission &&
+            (preferences.selectedSourceFilter == AppPreferences.SOURCE_FILTER_ALL ||
+                preferences.selectedSourceFilter == LocalMusicSource.SOURCE_ID)
+        ) {
+            RoundedColumn {
+                Item(
+                    onClick = onRequestLocalPermission,
+                    text = "授予本地音频权限",
+                    sub = "允许扫描设备中的本地音乐文件",
+                    iconPainter = rememberVectorPainter(Icons.Rounded.FolderOpen)
+                )
+            }
+        }
+
+        if (libraryState.errors.isNotEmpty()) {
+            RoundedColumn {
+                ItemInfo(
+                    text = libraryState.errors.joinToString("\n"),
+                    infoType = ItemInfoType.Warning
+                )
+            }
+        }
+
+        if (libraryState.isLoading) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = SaltTheme.colors.highlight)
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "正在加载曲库...",
+                        color = SaltTheme.colors.subText,
+                        style = SaltTheme.textStyles.sub
+                    )
+                }
+            }
+        } else {
+            Box(modifier = Modifier.weight(1f)) {
+                when (libraryState.selectedTab) {
+                    LibraryTab.TRACKS -> TracksListContent(
+                        tracks = libraryState.tracks,
+                        currentTrackId = currentTrackId,
+                        activeDownloads = activeDownloads,
+                        hasMore = libraryState.hasMoreTracks,
+                        isLoadingMore = libraryState.isLoadingMoreTracks,
+                        onLoadMore = onLoadMoreTracks,
+                        onPlayTracks = onPlayTracks,
+                        onPlayNext = onPlayNext,
+                        onAddToQueue = onAddToQueue,
+                        onAddToPlaylist = onAddToPlaylist,
+                        onDownloadOffline = onDownloadOffline,
+                        onDeleteOffline = onDeleteOffline,
+                        onShowSpecs = onShowSpecs,
+                        onToggleStar = onToggleStar,
+                        onAddServer = onAddServer
+                    )
+
+                    LibraryTab.ALBUMS -> AlbumsGridContent(
+                        albums = libraryState.albums,
+                        selectedType = libraryState.albumListType,
+                        hasMore = libraryState.hasMoreAlbums,
+                        isLoadingMore = libraryState.isLoadingMoreAlbums,
+                        onLoadMore = onLoadMoreAlbums,
+                        onSelectType = onSelectAlbumListType,
+                        onOpenAlbum = onOpenAlbum,
+                        onAddServer = onAddServer
+                    )
+
+                    LibraryTab.ARTISTS -> ArtistsListContent(
+                        artists = libraryState.artists,
+                        onOpenArtist = onOpenArtist,
+                        onAddServer = onAddServer
+                    )
+
+                    LibraryTab.PLAYLISTS -> PlaylistsListContent(
+                        playlists = libraryState.playlists,
+                        writableSources = writablePlaylistSources,
+                        onOpenPlaylist = onOpenPlaylist,
+                        onCreatePlaylist = onCreatePlaylist,
+                        onAddServer = onAddServer
+                    )
+
+                    LibraryTab.STARRED -> TracksListContent(
+                        tracks = libraryState.starredTracks,
+                        currentTrackId = currentTrackId,
+                        activeDownloads = activeDownloads,
+                        hasMore = false,
+                        isLoadingMore = false,
+                        onLoadMore = {},
+                        onPlayTracks = onPlayTracks,
+                        onPlayNext = onPlayNext,
+                        onAddToQueue = onAddToQueue,
+                        onAddToPlaylist = onAddToPlaylist,
+                        onDownloadOffline = onDownloadOffline,
+                        onDeleteOffline = onDeleteOffline,
+                        onShowSpecs = onShowSpecs,
+                        onToggleStar = onToggleStar,
+                        onAddServer = onAddServer,
+                        emptyTitle = "暂无收藏歌曲",
+                        emptySubtitle = "点击红心即可收藏，本地收藏自动持久化，远程收藏同步至服务器"
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TracksListContent(
+    tracks: List<Track>,
+    currentTrackId: String?,
+    activeDownloads: Map<String, Float>,
+    hasMore: Boolean,
+    isLoadingMore: Boolean,
+    onLoadMore: () -> Unit,
+    onPlayTracks: (List<Track>, Int) -> Unit,
+    onPlayNext: (Track) -> Unit,
+    onAddToQueue: (Track) -> Unit,
+    onAddToPlaylist: (Track) -> Unit,
+    onDownloadOffline: (Track) -> Unit,
+    onDeleteOffline: (String) -> Unit,
+    onShowSpecs: (Track) -> Unit,
+    onToggleStar: (Track) -> Unit,
+    onAddServer: () -> Unit,
+    emptyTitle: String = "曲库还是空的",
+    emptySubtitle: String = "你可以添加 Navidrome / Jellyfin / WebDAV 远程源，或授予本地音频权限扫描设备歌曲"
+) {
+    if (tracks.isEmpty()) {
+        EmptyLibraryCard(
+            title = emptyTitle,
+            subtitle = emptySubtitle,
+            onAddServer = onAddServer
+        )
+        return
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 16.dp)
+    ) {
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "已加载 ${tracks.size} 首歌曲",
+                    color = SaltTheme.colors.subText,
+                    style = SaltTheme.textStyles.sub
+                )
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(SaltTheme.colors.highlight.copy(alpha = 0.12f))
+                        .clickable { onPlayTracks(tracks.shuffled(), 0) }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shuffle,
+                        contentDescription = "随机播放",
+                        tint = SaltTheme.colors.highlight,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "随机播放",
+                        color = SaltTheme.colors.highlight,
+                        style = SaltTheme.textStyles.sub,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        itemsIndexed(tracks, key = { _, t -> t.id }) { index, track ->
+            if (hasMore && index >= tracks.lastIndex - 10) {
+                LaunchedEffect(tracks.size) { onLoadMore() }
+            }
+            Column(
+                modifier = Modifier
+                    .padding(horizontal = 12.dp)
+                    .background(SaltTheme.colors.subBackground)
+            ) {
+                TrackRow(
+                    track = track,
+                    isCurrent = track.id == currentTrackId,
+                    downloadProgress = activeDownloads[track.id],
+                    onClick = { onPlayTracks(tracks, index) },
+                    onToggleStar = { onToggleStar(track) },
+                    onPlayNext = { onPlayNext(track) },
+                    onAddToQueue = { onAddToQueue(track) },
+                    onAddToPlaylist = { onAddToPlaylist(track) },
+                    onDownloadOffline = { onDownloadOffline(track) },
+                    onDeleteOffline = { onDeleteOffline(track.id) },
+                    onShowSpecs = { onShowSpecs(track) }
+                )
+                if (index < tracks.lastIndex) {
+                    ItemDivider(startIndent = 72.dp)
+                }
+            }
+        }
+
+        if (isLoadingMore) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        color = SaltTheme.colors.highlight,
+                        modifier = Modifier.size(24.dp),
+                        strokeWidth = 2.dp
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlbumsGridContent(
+    albums: List<Album>,
+    selectedType: AlbumListType,
+    hasMore: Boolean,
+    isLoadingMore: Boolean,
+    onLoadMore: () -> Unit,
+    onSelectType: (AlbumListType) -> Unit,
+    onOpenAlbum: (Album) -> Unit,
+    onAddServer: () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        val sortOptions = listOf(
+            AlbumListType.RECENT to "最近播放",
+            AlbumListType.NEWEST to "最新添加",
+            AlbumListType.FREQUENT to "最常播放",
+            AlbumListType.ALPHABETICAL to "按名称",
+            AlbumListType.RANDOM to "随机发现"
+        )
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(sortOptions) { (type, label) ->
+                FilterPill(
+                    label = label,
+                    selected = type == selectedType,
+                    onClick = { onSelectType(type) }
+                )
+            }
+        }
+
+        if (albums.isEmpty()) {
+            EmptyLibraryCard(
+                title = "暂无专辑",
+                subtitle = "连接远程服务器或扫描本地歌曲后将在此展示专辑",
+                onAddServer = onAddServer
+            )
+            return
+        }
+
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            contentPadding = PaddingValues(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            items(albums.size, key = { albums[it].id }) { index ->
+                val album = albums[index]
+                if (hasMore && index >= albums.lastIndex - 6) {
+                    LaunchedEffect(albums.size) { onLoadMore() }
+                }
+                Column(
+                    modifier = Modifier
+                        .clip(SaltTheme.shapes.medium)
+                        .background(SaltTheme.colors.subBackground)
+                        .border(Dp.Hairline, SaltTheme.colors.stroke, SaltTheme.shapes.medium)
+                        .clickable { onOpenAlbum(album) }
+                        .padding(10.dp)
+                ) {
+                    CoverArt(
+                        url = album.coverArtUrl,
+                        contentDescription = album.title,
+                        cornerRadius = 10.dp,
+                        isAlbumPlaceholder = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(1f)
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = album.title,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = album.artist,
+                        color = SaltTheme.colors.subText,
+                        style = SaltTheme.textStyles.sub,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SourceChipBadge(
+                            sourceType = album.sourceType,
+                            label = if (album.sourceType == SourceType.LOCAL) "本地" else album.sourceName
+                        )
+                        album.year?.let { year ->
+                            Text(
+                                text = year.toString(),
+                                color = SaltTheme.colors.subText,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (isLoadingMore) {
+                item(span = { GridItemSpan(2) }) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            color = SaltTheme.colors.highlight,
+                            modifier = Modifier.size(24.dp),
+                            strokeWidth = 2.dp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArtistsListContent(
+    artists: List<Artist>,
+    onOpenArtist: (Artist) -> Unit,
+    onAddServer: () -> Unit
+) {
+    if (artists.isEmpty()) {
+        EmptyLibraryCard(
+            title = "暂无歌手",
+            subtitle = "连接远程服务器或扫描本地歌曲后将在此展示歌手列表",
+            onAddServer = onAddServer
+        )
+        return
+    }
+
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val indexByLetter = remember(artists) {
+        buildMap<Char, Int> {
+            artists.forEachIndexed { idx, artist ->
+                val ch = artist.name.trim().firstOrNull()?.uppercaseChar()?.let {
+                    if (it in 'A'..'Z') it else '#'
+                } ?: '#'
+                putIfAbsent(ch, idx)
+            }
+        }
+    }
+    val letters = remember(indexByLetter) { indexByLetter.keys.sortedBy { if (it == '#') 'Z' + 1 else it } }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp, end = 24.dp)
+        ) {
+            itemsIndexed(artists, key = { _, a -> a.id }) { index, artist ->
+                Column(
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp)
+                        .background(SaltTheme.colors.subBackground)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenArtist(artist) }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(RoundedCornerShape(21.dp))
+                                .background(SaltTheme.colors.highlight.copy(alpha = 0.12f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Person,
+                                contentDescription = null,
+                                tint = SaltTheme.colors.highlight
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = artist.name,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${artist.albumCount} 张专辑",
+                                color = SaltTheme.colors.subText,
+                                style = SaltTheme.textStyles.sub
+                            )
+                        }
+                        SourceChipBadge(
+                            sourceType = artist.sourceType,
+                            label = if (artist.sourceType == SourceType.LOCAL) "本地" else artist.sourceName
+                        )
+                    }
+                    if (index < artists.lastIndex) {
+                        ItemDivider(startIndent = 68.dp)
+                    }
+                }
+            }
+        }
+
+        AlphabetIndexBar(
+            letters = letters,
+            onSelectLetter = { ch ->
+                indexByLetter[ch]?.let { idx ->
+                    scope.launch { listState.scrollToItem(idx) }
+                }
+            },
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 4.dp)
+        )
+    }
+}
+
+@OptIn(UnstableSaltUiApi::class)
+@Composable
+private fun PlaylistsListContent(
+    playlists: List<Playlist>,
+    writableSources: List<Pair<String, String>>,
+    onOpenPlaylist: (Playlist) -> Unit,
+    onCreatePlaylist: (String, String) -> Unit,
+    onAddServer: () -> Unit
+) {
+    var showCreateDialog by remember { mutableStateOf(false) }
+    var newName by remember { mutableStateOf("") }
+    var selectedSourceId by remember(writableSources) { mutableStateOf(writableSources.firstOrNull()?.first.orEmpty()) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (writableSources.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "共 ${playlists.size} 个歌单",
+                    color = SaltTheme.colors.subText,
+                    style = SaltTheme.textStyles.sub
+                )
+                FilterPill(
+                    label = "+ 新建在线歌单",
+                    selected = true,
+                    onClick = {
+                        newName = ""
+                        selectedSourceId = writableSources.first().first
+                        showCreateDialog = true
+                    }
+                )
+            }
+        }
+
+        if (playlists.isEmpty()) {
+            EmptyLibraryCard(
+                title = "暂无歌单",
+                subtitle = "连接 Navidrome 或 Jellyfin 服务器后会自动同步在线歌单，也支持直接新建歌单",
+                onAddServer = onAddServer
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(vertical = 8.dp)
+            ) {
+                itemsIndexed(playlists, key = { _, p -> p.id }) { index, playlist ->
+                    Column(
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp)
+                            .background(SaltTheme.colors.subBackground)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenPlaylist(playlist) }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CoverArt(
+                                url = playlist.coverArtUrl,
+                                contentDescription = playlist.name,
+                                cornerRadius = 8.dp,
+                                modifier = Modifier.size(48.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = playlist.name,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${playlist.songCount} 首歌曲",
+                                    color = SaltTheme.colors.subText,
+                                    style = SaltTheme.textStyles.sub
+                                )
+                            }
+                            SourceChipBadge(
+                                sourceType = playlist.sourceType,
+                                label = playlist.sourceName
+                            )
+                        }
+                        if (index < playlists.lastIndex) {
+                            ItemDivider(startIndent = 74.dp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreateDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreateDialog = false },
+            containerColor = SaltTheme.colors.subBackground,
+            title = { Text("新建 Navidrome 歌单", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (writableSources.size > 1) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(writableSources) { (id, label) ->
+                                FilterPill(
+                                    label = label,
+                                    selected = selectedSourceId == id,
+                                    onClick = { selectedSourceId = id }
+                                )
+                            }
+                        }
+                    }
+                    ItemEdit(
+                        text = newName,
+                        onChange = { newName = it },
+                        hint = "输入歌单名称"
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (newName.isNotBlank() && selectedSourceId.isNotBlank()) {
+                            onCreatePlaylist(selectedSourceId, newName.trim())
+                            showCreateDialog = false
+                        }
+                    }
+                ) {
+                    Text("创建", color = SaltTheme.colors.highlight)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateDialog = false }) {
+                    Text("取消", color = SaltTheme.colors.subText)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun EmptyLibraryCard(
+    title: String,
+    subtitle: String,
+    onAddServer: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        RoundedColumn(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.CloudQueue,
+                    contentDescription = null,
+                    tint = SaltTheme.colors.highlight,
+                    modifier = Modifier.size(44.dp)
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = title,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = subtitle,
+                    color = SaltTheme.colors.subText,
+                    style = SaltTheme.textStyles.sub
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                Button(
+                    onClick = onAddServer,
+                    text = "添加远程音乐服务器",
+                    type = ButtonType.Highlight,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+    }
+}

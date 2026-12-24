@@ -1,88 +1,33 @@
-# Salt Player - A local music player trusted and chosen by hundreds of thousands of users
+# Helium Music Player
 
-Select Language: [简体中文](README-zh-hans.md), [Русский](README-ru.md), [Indonesia](README-id.md), [हिन्दी](README-hi.md)
+基于 **Kotlin + Jetpack Compose + Salt UI + AndroidX Media3 + Room** 构建的现代 Android 音乐播放器，原生统一支持**本地音乐库**与 **Navidrome（OpenSubsonic）/ Jellyfin / WebDAV** 远程音乐。
 
-Salt Player is a local music playback app. This repository is used for releasing new versions, collecting feedback, and posting announcements.
+## 核心特性（v0.2.0）
 
-## Download
+- **Salt UI 多主题与视觉体验**
+  - 支持 **4 种明暗模式**（跟随系统 / 浅色 / 深色 / 纯黑 OLED）与 **6 套主题配色**（氦蓝 / 椒盐青 / 樱绯粉 / 琥珀金 / 暮紫 / 森绿）实时切换。
+  - 播放页支持 **Palette 动态封面取色流光背景**、点击切换**双语同步歌词**、歌词时间轴微调（±0.5s）、迷你播控栏左右滑切歌 / 上滑展开、全屏页下滑收起、歌手 A–Z 快速索引。
+- **统一多源架构（`MusicSource`）**
+  - **Navidrome / OpenSubsonic**：支持多服务器、MD5 Token+Salt 认证、**公网 + 局域网双地址自动切换**、**Wi-Fi / 移动网络分策略音质转码**、在线歌单完整读写（新建/添加/移除/重命名/删除）、收藏同步、ReplayGain 音量均衡、OpenSubsonic 双语同步歌词与 Scrobble。
+  - **Jellyfin**：支持账号鉴权、曲库/专辑/歌手/歌单浏览、收藏、歌词与直连/转码流媒体。
+  - **WebDAV**：支持 `PROPFIND` 目录扫描、HTTP Basic 鉴权、自动识别封面图与同目录 `.lrc`。
+  - **本地音乐**：Android `MediaStore` 扫描、Room 持久化本地收藏、支持同目录 `.lrc` 及 **FLAC Vorbis Comment / MP3 ID3v2 USLT 内嵌歌词**。
+- **缓存、离线与大数据量优化**
+  - **Room 本地元数据缓存 + 大曲库分页加载**：冷启动秒开曲库，弱网/断网也可浏览已缓存内容。
+  - **Media3 `SimpleCache` 边听边缓存**（512MB–4GB 可调）+ **单曲/专辑/歌单离线下载管理**。
+- **Media3 播放与系统集成**
+  - `MediaLibraryService` 原生支持 **Android Auto 车载浏览**、后台媒体通知栏控制、队列持久化与排序编辑、**多段均衡器（Equalizer）**、**睡眠定时器**、**蓝牙/车载歌词推送**、**桌面小组件（AppWidget）** 与音频规格详情弹窗。
 
-| Platform | Download |
-|:--|:--|
-| Android | [GitHub Releases](https://github.com/Moriafly/SaltPlayerSource/releases), [CoolApk](https://www.coolapk.com/apk/284064), [Google Play](https://play.google.com/store/apps/details?id=com.salt.music) |
-| iPhone / iPad | [App Store](https://apps.apple.com/us/app/salt-player/id6787021904) |
-| Windows | [Microsoft Store](https://apps.microsoft.com/detail/9P42FQ0WPQXK), [Steam](https://store.steampowered.com/app/3009140/) |
+## 构建与测试
 
-For Windows documentation, see [SPW](https://github.com/Moriafly/SPW).
+环境要求：JDK 17+，Android SDK 36。
 
-### Android channel details
+```bash
+# 运行单元测试
+./gradlew testDebugUnitTest
 
-Salt Player *for Android* requires Android 6.0 or higher and supports the arm64-v8a and armeabi-v7a architectures.
+# 构建 Debug APK
+./gradlew assembleDebug
+```
 
-| Channel | Release | Introduction | ⚠️ Note |
-|:--|:--|:--|:--|
-| Moriafly | 1. Github Release <br> 2. CoolApk | Standard Package | The release on Coolapk is available only for the arm64-v8a architecture. |
-| Google Play | Google Play | Google Play Store Channel Package | 1. Supports dynamic distribution of the arm64-v8a and armeabi-v7a architectures. <br> 2. The Google Play version is signed and released by Google, which makes it **incompatible** with the standard package. <br> 3. Selects special stable releases or custom-built versions, following a different update strategy compared to the standard package. |
-
-Note: Please download this app from the official channels. Do not use installation files with unknown or unverified signatures.
-
-#### Version (File) Naming Convention
-
-For example, the APK filename 10.5.0.2-release-2024091902-moriafly-arm64-v8a has the following meaning:
-
-| Text | Represent | Introduction |
-|:--|:--|:--|
-| 10.5.0.2 | Version Name | 10 represents the major version, 5 represents the minor version, 0 represents the patch version, and 2 represents the emergency fix count (usually omitted if 0, for example, directly writing the version as 10.4.4). |
-| release | Version Type | 1. The release represents a stable version, beta represents a public testing version, and alpha represents an internal testing version. <br> 2. The release type is usually omitted, and alpha versions may also be publicly released but indicate lower stability. <br> 3. Stability order: release > beta > alpha (subjective judgment may apply). |
-| 2024091902 | Version Code | The version code of Salt Player *for Android* has specific meaning. For example, 2024091902 indicates that this version was built for the second time on September 19, 2024. |
-| moriafly | Channel ID | See channel table. |
-| arm64-v8a | Architecture | See channel table. |
-
-## Open Source Related
-
-[Salt UI](https://github.com/Moriafly/SaltUI) *UI Components for Compose Multiplatform (Android/Desktop/iOS).*
-
-[Media Kit](https://github.com/Moriafly/media-kit) *Salt Player for Android media services, notification management foundation, including detailed handling of various OEM systems.*
-
-## Localization Adaptation
-
-To contribute a translation, see the guidelines for [Android](android/translations/README.md) or [Windows](windows/translations/README.md).
-
-## System Adaptation
-
-| System | Features | Status | Description |
-|:--|:--|:--|:--|
-| Xiaomi MIUI/Hyper OS | Mi Magic Broadcast | 🟢 Support | 1. MIUI 12 or above is required to call the Mi Cast function, click the button in the upper right corner of the Salt Player playback screen to automatically jump <br> 2. This function is based on the relevant system components of Mi Screen Projection, if it is invalid, please check whether the related components are disabled |
-| | CarWith | 🟢 Support | December 26, 2024 CarWith V3.3.6 support, thanks to Xiaomi official support |
-| | Cover screen display (e.g. Mix Flip) | 🟢 Support | |
-| | MIUI/Hyper OS widget | 🟠 Follow-up | Waiting for development |
-| HUAWEI HarmonyOS | Music Control Center | 🔴 Not supported | Whitelist control and no adaptation documents found, contact and communication are fruitless |
-| vivo OriginOS/Funtouch OS  | Joviincar Smart Car | 🟢 Support | 1. August 29, 2024 vivo Smart Car V4.0.7.3 version adds support for Salt Player, thanks to users who have given feedback to vivo and vivo's official support <br> 2. The trial version, the lyrics display of joviincar is not supported for the time being (the adaptation method is not clear), and the lyrics can be simulated through the car Bluetooth lyrics |
-| | Hi-Fi | 🔵 Manual | 1. Add `settings put global game_support_hifi_list com.salt.music` via adb. <br> 2. Add Salt Player after entering the Hi-Fi list, go to System Settings > Sound & Vibration > Enable Hi-Fi <br> 3. Whether the device supports the Hi-Fi function, please go to the product page of vivo official website to understand |
-| | Atomic Walkman | 🔴 Not supported | Suspected whitelist, no adaptation document found. <br> [#749](https://github.com/Moriafly/SaltPlayerSource/issues/749) |
-| OPPO ColorOS | Fluid Cloud | 🟢 Support | Grayscale testing will be carried out from November 4, 2024, thanks to OPPO's official support |
-| Meizu Flyme | Status bar lyrics | 🟢 Support | |
-| | Dynamic Ring | 🟢 Support | Officially supported starting with Flyme 12.3.1.2A released by Meizu on October 22, 2025. Thank you, Meizu |
-
-## Features That Are No Longer Maintained or Supported
-
-| Feature | Deprecation time | Description |
-|:--|:--|:--|
-| DSD Audio (.dsf/.dff) | 2024 | Considered an obsolete format, it is recommended to replace it with FLAC <br> For details, see [Salt Player ends maintenance and support for DSD format](articles/240902_Deprecated_DSD.md). |
-
-## Repository Contributors
-
-<a href="https://github.com/Moriafly/SaltPlayerSource/graphs/contributors">
-    <img src="https://contrib.rocks/image?repo=Moriafly/SaltPlayerSource&columns=12" />
-</a>
-
-## Legal Information
-
-The [MITNC-1.0](LICENSE) license applies only to content in this repository that we have the right to license under its terms. It does not apply to the Salt Player app itself.
-
-**Android** is a trademark of Google LLC.
-
-**Android Robot** is a re-creation or modification based on Google's original creation and shared achievements, and must comply with the terms of the [Creative Commons](https://creativecommons.org/licenses/by/3.0/) Attribution 3.0 License.
-
-**Salt Player** and **糖醋音乐** are registered trademarks of Xunxun Technology (Shanghai) Co., Ltd. in the People's Republic of China.
-
-For more legal information, please refer to the software itself and related websites.
+产物路径：`app/build/outputs/apk/debug/app-debug.apk`。

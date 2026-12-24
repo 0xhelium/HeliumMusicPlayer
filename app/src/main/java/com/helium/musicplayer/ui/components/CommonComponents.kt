@@ -1,0 +1,792 @@
+package com.helium.musicplayer.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.OfflinePin
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.SubcomposeAsyncImage
+import com.helium.musicplayer.core.model.PlaybackUiState
+import com.helium.musicplayer.core.model.Playlist
+import com.helium.musicplayer.core.model.SourceType
+import com.helium.musicplayer.core.model.Track
+import com.moriafly.salt.ui.Button
+import com.moriafly.salt.ui.ButtonType
+import com.moriafly.salt.ui.ItemDivider
+import com.moriafly.salt.ui.ItemEdit
+import com.moriafly.salt.ui.SaltTheme
+import com.moriafly.salt.ui.Text
+import com.moriafly.salt.ui.UnstableSaltUiApi
+
+@Composable
+fun CoverArt(
+    url: String?,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 10.dp,
+    isAlbumPlaceholder: Boolean = false
+) {
+    val shape = RoundedCornerShape(cornerRadius)
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(SaltTheme.colors.highlight.copy(alpha = 0.10f)),
+        contentAlignment = Alignment.Center
+    ) {
+        if (url.isNullOrBlank()) {
+            Icon(
+                imageVector = if (isAlbumPlaceholder) Icons.Rounded.Album else Icons.Rounded.MusicNote,
+                contentDescription = contentDescription,
+                tint = SaltTheme.colors.highlight.copy(alpha = 0.7f),
+                modifier = Modifier.size(26.dp)
+            )
+        } else {
+            SubcomposeAsyncImage(
+                model = url,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+                error = {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isAlbumPlaceholder) Icons.Rounded.Album else Icons.Rounded.MusicNote,
+                            contentDescription = contentDescription,
+                            tint = SaltTheme.colors.highlight.copy(alpha = 0.7f),
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+fun SourceChipBadge(
+    sourceType: SourceType,
+    label: String,
+    modifier: Modifier = Modifier
+) {
+    val (bgColor, fgColor, icon) = when (sourceType) {
+        SourceType.LOCAL -> Triple(
+            SaltTheme.colors.subText.copy(alpha = 0.12f),
+            SaltTheme.colors.subText,
+            Icons.Rounded.Smartphone
+        )
+
+        SourceType.NAVIDROME -> Triple(
+            SaltTheme.colors.highlight.copy(alpha = 0.14f),
+            SaltTheme.colors.highlight,
+            Icons.Rounded.Cloud
+        )
+
+        SourceType.JELLYFIN -> Triple(
+            Color(0xFF7C3AED).copy(alpha = 0.14f),
+            Color(0xFF9F67FF),
+            Icons.Rounded.Dns
+        )
+
+        SourceType.WEBDAV -> Triple(
+            Color(0xFF00897B).copy(alpha = 0.14f),
+            Color(0xFF26A69A),
+            Icons.Rounded.Folder
+        )
+    }
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(bgColor)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = fgColor,
+            modifier = Modifier.size(11.dp)
+        )
+        Text(
+            text = label,
+            color = fgColor,
+            fontSize = 10.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+fun TrackRow(
+    track: Track,
+    isCurrent: Boolean,
+    onClick: () -> Unit,
+    onToggleStar: (() -> Unit)? = null,
+    onPlayNext: (() -> Unit)? = null,
+    onAddToQueue: (() -> Unit)? = null,
+    onAddToPlaylist: (() -> Unit)? = null,
+    onDownloadOffline: (() -> Unit)? = null,
+    onDeleteOffline: (() -> Unit)? = null,
+    onShowSpecs: (() -> Unit)? = null,
+    onRemoveFromPlaylist: (() -> Unit)? = null,
+    downloadProgress: Float? = null,
+    trackNumberPrefix: Int? = null,
+    showSourceBadge: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val hasMenu = onPlayNext != null || onAddToQueue != null || onAddToPlaylist != null ||
+        onDownloadOffline != null || onShowSpecs != null || onRemoveFromPlaylist != null
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (trackNumberPrefix != null) {
+            Box(
+                modifier = Modifier.width(28.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (isCurrent) {
+                    Icon(
+                        imageVector = Icons.Rounded.GraphicEq,
+                        contentDescription = "正在播放",
+                        tint = SaltTheme.colors.highlight,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Text(
+                        text = trackNumberPrefix.toString(),
+                        color = SaltTheme.colors.subText,
+                        style = SaltTheme.textStyles.sub
+                    )
+                }
+            }
+        } else {
+            Box(modifier = Modifier.size(46.dp)) {
+                CoverArt(
+                    url = track.coverArtUrl,
+                    contentDescription = track.title,
+                    cornerRadius = 8.dp,
+                    modifier = Modifier.fillMaxSize()
+                )
+                if (isCurrent) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.Black.copy(alpha = 0.45f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = "正在播放",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = track.title,
+                    color = if (isCurrent) SaltTheme.colors.highlight else SaltTheme.colors.text,
+                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (track.isDownloadedOffline) {
+                    Icon(
+                        imageVector = Icons.Rounded.OfflinePin,
+                        contentDescription = "已离线下载",
+                        tint = SaltTheme.colors.highlight,
+                        modifier = Modifier.size(14.dp)
+                    )
+                } else if (downloadProgress != null) {
+                    CircularProgressIndicator(
+                        progress = { downloadProgress.coerceIn(0.05f, 1f) },
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = SaltTheme.colors.highlight
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(2.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (showSourceBadge) {
+                    SourceChipBadge(
+                        sourceType = track.sourceType,
+                        label = if (track.sourceType == SourceType.LOCAL) "本地" else track.sourceName
+                    )
+                }
+                Text(
+                    text = buildString {
+                        append(track.artist)
+                        if (track.album.isNotBlank()) {
+                            append(" · ")
+                            append(track.album)
+                        }
+                    },
+                    color = SaltTheme.colors.subText,
+                    style = SaltTheme.textStyles.sub,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.width(6.dp))
+
+        Column(horizontalAlignment = Alignment.End) {
+            track.qualityBadge?.let { badge ->
+                Text(
+                    text = badge,
+                    color = SaltTheme.colors.subText,
+                    fontSize = 10.sp,
+                    maxLines = 1
+                )
+            }
+            if (track.durationMs > 0L) {
+                Text(
+                    text = formatDuration(track.durationMs),
+                    color = SaltTheme.colors.subText,
+                    fontSize = 11.sp
+                )
+            }
+        }
+
+        if (onToggleStar != null) {
+            IconButton(
+                onClick = onToggleStar,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = if (track.isStarred) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    contentDescription = if (track.isStarred) "取消收藏" else "收藏",
+                    tint = if (track.isStarred) Color(0xFFE53935) else SaltTheme.colors.subText.copy(alpha = 0.6f),
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+        }
+
+        if (hasMenu) {
+            Box {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "更多操作",
+                        tint = SaltTheme.colors.subText,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    containerColor = SaltTheme.colors.subBackground
+                ) {
+                    onPlayNext?.let { action ->
+                        DropdownMenuItem(
+                            text = { Text("下一首播放") },
+                            onClick = { menuExpanded = false; action() }
+                        )
+                    }
+                    onAddToQueue?.let { action ->
+                        DropdownMenuItem(
+                            text = { Text("加入播放队尾") },
+                            onClick = { menuExpanded = false; action() }
+                        )
+                    }
+                    if (onAddToPlaylist != null && track.sourceType == SourceType.NAVIDROME) {
+                        DropdownMenuItem(
+                            text = { Text("添加到歌单") },
+                            onClick = { menuExpanded = false; onAddToPlaylist() }
+                        )
+                    }
+                    if (track.sourceType != SourceType.LOCAL) {
+                        if (track.isDownloadedOffline && onDeleteOffline != null) {
+                            DropdownMenuItem(
+                                text = { Text("删除离线文件") },
+                                onClick = { menuExpanded = false; onDeleteOffline() }
+                            )
+                        } else if (onDownloadOffline != null) {
+                            DropdownMenuItem(
+                                text = { Text("离线下载到本地") },
+                                onClick = { menuExpanded = false; onDownloadOffline() }
+                            )
+                        }
+                    }
+                    onRemoveFromPlaylist?.let { action ->
+                        DropdownMenuItem(
+                            text = { Text("从当前歌单移除", color = Color(0xFFE53935)) },
+                            onClick = { menuExpanded = false; action() }
+                        )
+                    }
+                    onShowSpecs?.let { action ->
+                        DropdownMenuItem(
+                            text = { Text("音频规格详情") },
+                            onClick = { menuExpanded = false; action() }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MiniPlayerBar(
+    playbackState: PlaybackUiState,
+    onOpenNowPlaying: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSkipNext: () -> Unit,
+    onSkipPrevious: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val track = playbackState.currentTrack ?: return
+    val progress = if (playbackState.durationMs > 0L) {
+        (playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+
+    var horizontalDragTotal by remember { mutableFloatStateOf(0f) }
+    var verticalDragTotal by remember { mutableFloatStateOf(0f) }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(SaltTheme.colors.subBackground)
+            .border(Dp.Hairline, SaltTheme.colors.stroke, RoundedCornerShape(14.dp))
+            .pointerInput(track.id) {
+                detectHorizontalDragGestures(
+                    onDragStart = { horizontalDragTotal = 0f },
+                    onHorizontalDrag = { _, delta -> horizontalDragTotal += delta },
+                    onDragEnd = {
+                        when {
+                            horizontalDragTotal < -70f -> onSkipNext()
+                            horizontalDragTotal > 70f -> onSkipPrevious()
+                        }
+                        horizontalDragTotal = 0f
+                    }
+                )
+            }
+            .pointerInput(track.id) {
+                detectVerticalDragGestures(
+                    onDragStart = { verticalDragTotal = 0f },
+                    onVerticalDrag = { _, delta -> verticalDragTotal += delta },
+                    onDragEnd = {
+                        if (verticalDragTotal < -45f) {
+                            onOpenNowPlaying()
+                        }
+                        verticalDragTotal = 0f
+                    }
+                )
+            }
+            .clickable(onClick = onOpenNowPlaying)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.dp)
+                .background(SaltTheme.colors.stroke)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(progress)
+                    .height(2.dp)
+                    .background(SaltTheme.colors.highlight)
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CoverArt(
+                url = track.coverArtUrl,
+                contentDescription = track.title,
+                cornerRadius = 8.dp,
+                modifier = Modifier.size(44.dp)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = track.title,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    SourceChipBadge(
+                        sourceType = track.sourceType,
+                        label = if (track.sourceType == SourceType.LOCAL) "本地" else track.sourceName
+                    )
+                    Text(
+                        text = track.artist,
+                        color = SaltTheme.colors.subText,
+                        style = SaltTheme.textStyles.sub,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (playbackState.isBuffering) {
+                CircularProgressIndicator(
+                    modifier = Modifier
+                        .padding(horizontal = 8.dp)
+                        .size(22.dp),
+                    strokeWidth = 2.dp,
+                    color = SaltTheme.colors.highlight
+                )
+            } else {
+                IconButton(onClick = onTogglePlayPause) {
+                    Icon(
+                        imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (playbackState.isPlaying) "暂停" else "播放",
+                        tint = SaltTheme.colors.text
+                    )
+                }
+            }
+            IconButton(onClick = onSkipNext) {
+                Icon(
+                    imageVector = Icons.Rounded.SkipNext,
+                    contentDescription = "下一曲",
+                    tint = SaltTheme.colors.text
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun AlphabetIndexBar(
+    letters: List<Char>,
+    onSelectLetter: (Char) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (letters.size < 4) return
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(SaltTheme.colors.subBackground.copy(alpha = 0.85f))
+            .padding(horizontal = 3.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(1.dp)
+    ) {
+        letters.forEach { ch ->
+            Text(
+                text = ch.toString(),
+                color = SaltTheme.colors.highlight,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clickable { onSelectLetter(ch) }
+                    .padding(horizontal = 4.dp, vertical = 1.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun AudioSpecsDialog(
+    track: Track,
+    activeReplayGainDb: Float?,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SaltTheme.colors.subBackground,
+        title = { Text("音频规格详情", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SpecLine("曲目", track.title)
+                SpecLine("歌手", track.artist)
+                SpecLine("专辑", track.album)
+                SpecLine("来源", "${track.sourceName} (${track.sourceType.displayLabel})")
+                SpecLine("格式", track.suffix?.uppercase() ?: "未知")
+                SpecLine("码率", track.bitRateKbps?.let { "$it kbps" } ?: "未知")
+                track.sampleRateHz?.let { SpecLine("采样率", "${it / 1000.0} kHz") }
+                track.bitDepth?.let { SpecLine("位深", "$it bit") }
+                SpecLine("时长", formatDuration(track.durationMs))
+                SpecLine(
+                    "播放方式",
+                    when {
+                        track.sourceType == SourceType.LOCAL -> "本地文件"
+                        track.isDownloadedOffline -> "离线已下载副本"
+                        else -> "流媒体（支持自动边听边缓存）"
+                    }
+                )
+                activeReplayGainDb?.let {
+                    SpecLine("ReplayGain", "%+.2f dB".format(it))
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("关闭", color = SaltTheme.colors.highlight)
+            }
+        }
+    )
+}
+
+@Composable
+private fun SpecLine(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label, color = SaltTheme.colors.subText, style = SaltTheme.textStyles.sub)
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = value,
+            color = SaltTheme.colors.text,
+            style = SaltTheme.textStyles.sub,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, UnstableSaltUiApi::class)
+@Composable
+fun AddToPlaylistSheet(
+    track: Track,
+    playlists: List<Playlist>,
+    onSelectPlaylist: (Playlist) -> Unit,
+    onCreateAndAdd: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var newPlaylistName by remember { mutableStateOf("") }
+    val matchingPlaylists = playlists.filter { it.sourceId == track.sourceId }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = SaltTheme.colors.subBackground
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = "添加到歌单 · ${track.title}",
+                fontWeight = FontWeight.Bold,
+                fontSize = 16.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    ItemEdit(
+                        text = newPlaylistName,
+                        onChange = { newPlaylistName = it },
+                        hint = "新建歌单名称"
+                    )
+                }
+                Button(
+                    onClick = {
+                        if (newPlaylistName.isNotBlank()) {
+                            onCreateAndAdd(newPlaylistName.trim())
+                            onDismiss()
+                        }
+                    },
+                    text = "新建并加入",
+                    enabled = newPlaylistName.isNotBlank(),
+                    type = ButtonType.Highlight
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            ItemDivider(startIndent = 0.dp)
+
+            if (matchingPlaylists.isEmpty()) {
+                Text(
+                    text = "该服务器暂无歌单，可在上方直接新建",
+                    color = SaltTheme.colors.subText,
+                    style = SaltTheme.textStyles.sub,
+                    modifier = Modifier.padding(vertical = 20.dp)
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(260.dp)
+                ) {
+                    items(matchingPlaylists, key = { it.id }) { pl ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onSelectPlaylist(pl)
+                                    onDismiss()
+                                }
+                                .padding(vertical = 12.dp, horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CoverArt(
+                                url = pl.coverArtUrl,
+                                contentDescription = pl.name,
+                                cornerRadius = 6.dp,
+                                modifier = Modifier.size(40.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(pl.name, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "${pl.songCount} 首歌曲",
+                                    color = SaltTheme.colors.subText,
+                                    style = SaltTheme.textStyles.sub
+                                )
+                            }
+                        }
+                        ItemDivider(startIndent = 52.dp)
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+fun FilterPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val bg = if (selected) SaltTheme.colors.highlight else SaltTheme.colors.subBackground
+    val fg = if (selected) SaltTheme.colors.onHighlight else SaltTheme.colors.text
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(bg)
+            .border(
+                width = if (selected) 0.dp else Dp.Hairline,
+                color = if (selected) Color.Transparent else SaltTheme.colors.stroke,
+                shape = CircleShape
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = fg,
+            style = SaltTheme.textStyles.sub,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1
+        )
+    }
+}
+
+fun formatDuration(durationMs: Long): String {
+    val totalSeconds = (durationMs / 1000L).coerceAtLeast(0L)
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) {
+        "%d:%02d:%02d".format(hours, minutes, seconds)
+    } else {
+        "%02d:%02d".format(minutes, seconds)
+    }
+}
+
+fun formatFileSize(bytes: Long): String {
+    return when {
+        bytes >= 1024L * 1024L * 1024L -> "%.2f GB".format(bytes / (1024.0 * 1024.0 * 1024.0))
+        bytes >= 1024L * 1024L -> "%.1f MB".format(bytes / (1024.0 * 1024.0))
+        bytes >= 1024L -> "%.1f KB".format(bytes / 1024.0)
+        else -> "$bytes B"
+    }
+}
