@@ -3,6 +3,7 @@ package com.helium.musicplayer.ui.components
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -242,10 +243,68 @@ fun SourceChipBadge(
 }
 
 @Composable
+fun AnimatedPlayingIndicator(
+    isPlaying: Boolean,
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    val barHeights = if (isPlaying) {
+        val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "playingEqBars")
+        val b1 by transition.animateFloat(
+            initialValue = 0.25f,
+            targetValue = 1.0f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                animation = tween(360, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+            ),
+            label = "eqBar1"
+        )
+        val b2 by transition.animateFloat(
+            initialValue = 0.95f,
+            targetValue = 0.28f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                animation = tween(440, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+            ),
+            label = "eqBar2"
+        )
+        val b3 by transition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 0.92f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                animation = tween(310, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+            ),
+            label = "eqBar3"
+        )
+        listOf(b1, b2, b3)
+    } else {
+        listOf(0.32f, 0.55f, 0.32f)
+    }
+
+    Row(
+        modifier = modifier.size(18.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.5.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.Bottom
+    ) {
+        barHeights.forEach { frac ->
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height((16f * frac).dp.coerceAtLeast(3.dp))
+                    .clip(RoundedCornerShape(1.5.dp))
+                    .background(tint)
+            )
+        }
+    }
+}
+
+@Composable
 fun TrackRow(
     track: Track,
     isCurrent: Boolean,
     onClick: () -> Unit,
+    isPlaying: Boolean = true,
     onToggleStar: (() -> Unit)? = null,
     onPlayNext: (() -> Unit)? = null,
     onAddToQueue: (() -> Unit)? = null,
@@ -276,11 +335,9 @@ fun TrackRow(
                 contentAlignment = Alignment.CenterStart
             ) {
                 if (isCurrent) {
-                    Icon(
-                        imageVector = Icons.Rounded.GraphicEq,
-                        contentDescription = "正在播放",
-                        tint = SaltTheme.colors.highlight,
-                        modifier = Modifier.size(18.dp)
+                    AnimatedPlayingIndicator(
+                        isPlaying = isPlaying,
+                        tint = SaltTheme.colors.highlight
                     )
                 } else {
                     Text(
@@ -304,14 +361,12 @@ fun TrackRow(
                         modifier = Modifier
                             .fillMaxSize()
                             .clip(RoundedCornerShape(8.dp))
-                            .background(Color.Black.copy(alpha = 0.45f)),
+                            .background(Color.Black.copy(alpha = 0.48f)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.GraphicEq,
-                            contentDescription = "正在播放",
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp)
+                        AnimatedPlayingIndicator(
+                            isPlaying = isPlaying,
+                            tint = Color.White
                         )
                     }
                 }

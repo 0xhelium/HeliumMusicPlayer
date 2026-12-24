@@ -227,6 +227,9 @@ class HeliumViewModel(
     private val _isTaggingMoods = MutableStateFlow(false)
     val isTaggingMoods: StateFlow<Boolean> = _isTaggingMoods.asStateFlow()
 
+    private val _moodTagProgressText = MutableStateFlow<String?>(null)
+    val moodTagProgressText: StateFlow<String?> = _moodTagProgressText.asStateFlow()
+
     private val _moodTagError = MutableStateFlow<String?>(null)
     val moodTagError: StateFlow<String?> = _moodTagError.asStateFlow()
 
@@ -297,6 +300,7 @@ class HeliumViewModel(
     private var searchJob: Job? = null
     private var bannerJob: Job? = null
     private var aiPlaylistJob: Job? = null
+    private var moodTagJob: Job? = null
 
     init {
         playbackController.connect()
@@ -564,14 +568,46 @@ class HeliumViewModel(
         _albumDetail.value = AlbumDetailUiState(album = album, isLoading = true)
         viewModelScope.launch {
             val res = libraryRepository.getAlbumTracks(album)
+            val loaded = res.getOrDefault(emptyList()).ifEmpty {
+                _libraryState.value.tracks.filter {
+                    it.album.equals(album.title, ignoreCase = true) &&
+                        (it.sourceId == album.sourceId || album.remoteId == album.title)
+                }
+            }
             _albumDetail.update {
                 it.copy(
-                    tracks = res.getOrDefault(emptyList()),
+                    tracks = loaded,
                     isLoading = false,
-                    error = res.exceptionOrNull()?.message
+                    error = if (loaded.isEmpty()) res.exceptionOrNull()?.message else null
                 )
             }
         }
+    }
+
+    fun openAlbumForTrack(track: Track) {
+        val albums = _libraryState.value.albums
+        val matched = albums.firstOrNull {
+            it.sourceId == track.sourceId && !track.albumId.isNullOrBlank() &&
+                (it.remoteId == track.albumId || it.id == track.albumId)
+        } ?: albums.firstOrNull {
+            it.sourceId == track.sourceId && it.title.equals(track.album, ignoreCase = true)
+        } ?: albums.firstOrNull {
+            it.title.equals(track.album, ignoreCase = true)
+        }
+        val target = matched ?: Album(
+            id = "${track.sourceId}:album:${track.albumId?.takeIf { it.isNotBlank() } ?: track.album}",
+            sourceId = track.sourceId,
+            sourceType = track.sourceType,
+            sourceName = track.sourceName,
+            remoteId = track.albumId?.takeIf { it.isNotBlank() } ?: track.album,
+            title = track.album.ifBlank { "未知专辑" },
+            artist = track.artist,
+            artistId = track.artistId,
+            year = track.year,
+            coverArtUrl = track.coverArtUrl,
+            coverArtKey = track.coverArtKey
+        )
+        openAlbum(target)
     }
 
     fun openArtist(artist: Artist) {
@@ -582,11 +618,16 @@ class HeliumViewModel(
         )
         viewModelScope.launch {
             val res = libraryRepository.getArtistAlbums(artist)
+            val loaded = res.getOrDefault(emptyList()).ifEmpty {
+                _libraryState.value.albums.filter {
+                    it.artist.equals(artist.name, ignoreCase = true)
+                }
+            }
             _artistDetail.update {
                 it.copy(
-                    albums = res.getOrDefault(emptyList()),
+                    albums = loaded,
                     isLoading = false,
-                    error = res.exceptionOrNull()?.message
+                    error = if (loaded.isEmpty()) res.exceptionOrNull()?.message else null
                 )
             }
         }
@@ -598,6 +639,29 @@ class HeliumViewModel(
                 } else state
             }
         }
+    }
+
+    fun openArtistForTrack(track: Track) {
+        val artists = _libraryState.value.artists
+        val matched = artists.firstOrNull {
+            it.sourceId == track.sourceId && !track.artistId.isNullOrBlank() &&
+                (it.remoteId == track.artistId || it.id == track.artistId)
+        } ?: artists.firstOrNull {
+            it.sourceId == track.sourceId && it.name.equals(track.artist, ignoreCase = true)
+        } ?: artists.firstOrNull {
+            it.name.equals(track.artist, ignoreCase = true)
+        }
+        val target = matched ?: Artist(
+            id = "${track.sourceId}:artist:${track.artistId?.takeIf { it.isNotBlank() } ?: track.artist}",
+            sourceId = track.sourceId,
+            sourceType = track.sourceType,
+            sourceName = track.sourceName,
+            remoteId = track.artistId?.takeIf { it.isNotBlank() } ?: track.artist,
+            name = track.artist.ifBlank { "未知艺术家" },
+            coverArtUrl = artistAvatarMap.value[track.artist.trim().lowercase()] ?: track.coverArtUrl,
+            coverArtKey = track.coverArtKey
+        )
+        openArtist(target)
     }
 
     fun ensureArtistAvatarEnriched(artist: Artist) {
@@ -1251,53 +1315,94 @@ class HeliumViewModel(
     }
 
     fun tagLibraryMoodsWithAi() {
+        // Clicking again while running pauses/stops gracefully, preserving all already-saved batches
+        if (_isTaggingMoods.value) {
+            moodTagJob?.cancel()
+            moodTagJob = null
+            _isTaggingMoods.value = false
+            _moodTagProgressText.value = null
+            showBanner("已暂停场景分类（已分类的曲目均已自动保存）")
+            return
+        }
         val prefs = preferences.value
         if (!prefs.hasDeepSeekConfigured) {
             _moodTagError.value = "请先在「设置 → DeepSeek AI」中填写 API Key"
             showBanner("请先在设置中填写 DeepSeek API Key")
             return
         }
-        if (_isTaggingMoods.value) return
         val libTracks = _libraryState.value.tracks
         if (libTracks.isEmpty()) {
             _moodTagError.value = "曲库尚未加载完成或为空，请稍后刷新曲库再试"
             showBanner("曲库为空，暂无可打标曲目")
             return
         }
-        viewModelScope.launch {
+        moodTagJob?.cancel()
+        moodTagJob = viewModelScope.launch {
             _isTaggingMoods.value = true
             _moodTagError.value = null
-            val existingIds = cacheDao.getAllMoodTags().map { it.trackId }.toSet()
-            val untagged = libTracks.filterNot { it.id in existingIds }.take(120)
-            if (untagged.isEmpty()) {
-                _isTaggingMoods.value = false
-                showBanner("当前已加载的曲库均已完成场景分类")
-                return@launch
-            }
-            val res = deepSeekService.tagLibraryMoods(
-                apiKey = prefs.deepSeekApiKey,
-                baseUrl = prefs.deepSeekBaseUrl,
-                model = prefs.deepSeekModel,
-                tracks = untagged
-            )
-            res.onSuccess { tagMap ->
-                val now = System.currentTimeMillis()
-                val entities = tagMap.map { (trackId, tags) ->
-                    com.helium.musicplayer.data.db.TrackMoodTagEntity(
-                        trackId = trackId,
-                        moodTagsCsv = tags.joinToString(","),
-                        updatedAtMs = now
-                    )
+            var newlyTaggedTotal = 0
+            try {
+                val existingIds = cacheDao.getAllMoodTags().map { it.trackId }.toMutableSet()
+                val untaggedAll = libTracks.filterNot { it.id in existingIds }
+                if (untaggedAll.isEmpty()) {
+                    showBanner("当前已加载的曲库均已完成场景分类")
+                    return@launch
                 }
-                cacheDao.upsertMoodTags(entities)
+
+                val chunkSize = 40
+                val chunks = untaggedAll.chunked(chunkSize)
+                val totalToProcess = untaggedAll.size
+                var processedSoFar = 0
+                var consecutiveFailures = 0
+
+                for (chunk in chunks) {
+                    _moodTagProgressText.value = "归类中 $processedSoFar/$totalToProcess · 点此停止"
+                    val res = deepSeekService.tagLibraryMoods(
+                        apiKey = prefs.deepSeekApiKey,
+                        baseUrl = prefs.deepSeekBaseUrl,
+                        model = prefs.deepSeekModel,
+                        tracks = chunk
+                    )
+                    res.onSuccess { tagMap ->
+                        consecutiveFailures = 0
+                        val now = System.currentTimeMillis()
+                        val entities = tagMap.map { (trackId, tags) ->
+                            com.helium.musicplayer.data.db.TrackMoodTagEntity(
+                                trackId = trackId,
+                                moodTagsCsv = tags.joinToString(","),
+                                updatedAtMs = now
+                            )
+                        }
+                        if (entities.isNotEmpty()) {
+                            cacheDao.upsertMoodTags(entities)
+                            newlyTaggedTotal += entities.size
+                            existingIds.addAll(entities.map { it.trackId })
+                        }
+                        processedSoFar += chunk.size
+                        _moodTagProgressText.value = "归类中 $processedSoFar/$totalToProcess · 点此停止"
+                    }.onFailure { err ->
+                        consecutiveFailures++
+                        val msg = err.message ?: "请求异常，请查看诊断日志"
+                        if (newlyTaggedTotal == 0 || consecutiveFailures >= 2) {
+                            _moodTagError.value = msg
+                            showBanner(
+                                if (newlyTaggedTotal > 0) "已分类 $newlyTaggedTotal 首后中断：$msg"
+                                else "场景分类失败：$msg"
+                            )
+                            return@launch
+                        }
+                        // Single transient hiccup: continue to next chunk after a short pause
+                        delay(800L)
+                        processedSoFar += chunk.size
+                    }
+                }
                 _moodTagError.value = null
-                showBanner("已为 ${entities.size} 首歌曲完成场景分类")
-            }.onFailure { err ->
-                val msg = err.message ?: "请求异常，请查看诊断日志"
-                _moodTagError.value = msg
-                showBanner("场景分类失败：$msg")
+                showBanner("全部完成！本次共为 $newlyTaggedTotal 首歌曲归类场景标签")
+            } finally {
+                _isTaggingMoods.value = false
+                _moodTagProgressText.value = null
+                moodTagJob = null
             }
-            _isTaggingMoods.value = false
         }
     }
 
@@ -1356,11 +1461,51 @@ class HeliumViewModel(
         playbackController.rematchCurrentTrackMetadata { msg -> showBanner(msg) }
     }
 
+    suspend fun searchCoverCandidates(
+        title: String,
+        artist: String
+    ): List<com.helium.musicplayer.data.metadata.CoverCandidate> {
+        return metadataEnrichmentService.searchCoverCandidates(title, artist, preferences.value)
+    }
+
+    suspend fun searchLyricsCandidates(
+        title: String,
+        artist: String
+    ): List<com.helium.musicplayer.data.metadata.LyricsCandidate> {
+        return metadataEnrichmentService.searchLyricsCandidates(title, artist, preferences.value)
+    }
+
+    fun applyManualCover(trackId: String, coverUrl: String, sourceName: String) {
+        playbackController.applyManualCover(trackId, coverUrl, sourceName)
+        _libraryState.update { state ->
+            state.copy(
+                tracks = state.tracks.map { if (it.id == trackId) it.copy(coverArtUrl = coverUrl) else it },
+                starredTracks = state.starredTracks.map { if (it.id == trackId) it.copy(coverArtUrl = coverUrl) else it }
+            )
+        }
+        _albumDetail.update { state ->
+            state.copy(tracks = state.tracks.map { if (it.id == trackId) it.copy(coverArtUrl = coverUrl) else it })
+        }
+        _playlistDetail.update { state ->
+            state.copy(tracks = state.tracks.map { if (it.id == trackId) it.copy(coverArtUrl = coverUrl) else it })
+        }
+        showBanner("已替换封面（$sourceName）")
+    }
+
+    fun applyManualLyrics(trackId: String, syncedLrc: String?, plainText: String?, sourceName: String) {
+        playbackController.applyManualLyrics(trackId, syncedLrc, plainText, sourceName)
+        showBanner("已替换歌词（$sourceName）")
+    }
+
     fun setShowHomeMoodRadio(show: Boolean) {
         viewModelScope.launch { configStore.setShowHomeMoodRadio(show) }
     }
 
     fun clearMoodTags() {
+        moodTagJob?.cancel()
+        moodTagJob = null
+        _isTaggingMoods.value = false
+        _moodTagProgressText.value = null
         viewModelScope.launch(Dispatchers.IO) {
             cacheDao.clearAllMoodTags()
             _moodTagError.value = null

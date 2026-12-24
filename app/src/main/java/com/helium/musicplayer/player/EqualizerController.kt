@@ -85,7 +85,7 @@ class EqualizerController {
         }
         val numPresets = eq.numberOfPresets.toInt()
         val presets = (0 until numPresets).map { idx ->
-            eq.getPresetName(idx.toShort()).orEmpty()
+            localizePresetName(eq.getPresetName(idx.toShort()).orEmpty())
         }
         val presetIdx = overridePresetIndex ?: runCatching { eq.currentPreset.toInt() }.getOrDefault(-1)
         _state.value = EqualizerUiState(
@@ -95,5 +95,38 @@ class EqualizerController {
             presets = presets,
             bands = bands
         )
+    }
+
+    companion object {
+        fun localizePresetName(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return "默认"
+            return when (trimmed.lowercase()) {
+                "normal", "default" -> "标准"
+                "classical" -> "古典"
+                "dance" -> "舞曲"
+                "flat" -> "平直"
+                "folk" -> "民谣"
+                "heavy metal", "metal" -> "重金属"
+                "hip hop", "hip-hop", "hiphop" -> "嘻哈"
+                "jazz" -> "爵士"
+                "pop" -> "流行"
+                "rock" -> "摇滚"
+                "fx booster", "fx boost" -> "音效增强"
+                "acoustic" -> "原声"
+                "bass boost", "bass booster", "deep" -> "低音增强"
+                "treble boost", "treble booster" -> "高音增强"
+                "vocal", "vocal boost", "voice" -> "人声增强"
+                "electronic", "electronica" -> "电子"
+                "r&b", "rnb" -> "节奏布鲁斯"
+                "latin" -> "拉丁"
+                "lounge" -> "沙发音乐"
+                "piano" -> "钢琴"
+                "spoken word", "podcast" -> "播客 / 朗诵"
+                "small speakers" -> "小扬声器"
+                "custom" -> "自定义"
+                else -> trimmed
+            }
+        }
     }
 }

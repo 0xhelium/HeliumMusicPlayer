@@ -385,20 +385,23 @@ fun LyricPosterSheet(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val initialSelected = remember(track.id) {
-        val start = initialActiveIndex.coerceIn(0, (lines.size - 1).coerceAtLeast(0))
-        val end = (start + 2).coerceAtMost(lines.lastIndex)
-        (start..end).toSet()
+    val safeActive = initialActiveIndex.coerceIn(0, (lines.size - 1).coerceAtLeast(0))
+    val initialSelected = remember(track.id, safeActive) {
+        if (lines.isNotEmpty()) setOf(safeActive) else emptySet()
     }
-    var selectedIndices by remember(track.id) { mutableStateOf(initialSelected) }
+    var selectedIndices by remember(track.id, safeActive) { mutableStateOf(initialSelected) }
     var darkCard by remember { mutableStateOf(false) }
-    val accentInt = SaltTheme.colors.highlight.toArgb()
+    val accentColor = SaltTheme.colors.highlight
+    val accentInt = accentColor.toArgb()
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState(
+        initialFirstVisibleItemIndex = (safeActive - 1).coerceAtLeast(0)
+    )
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = SaltTheme.colors.subBackground,
-        shape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)
+        shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
     ) {
         Column(
             modifier = Modifier
@@ -413,9 +416,9 @@ fun LyricPosterSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column {
-                    Text("歌词海报卡片", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    Text("歌词海报预览", fontWeight = FontWeight.Bold, fontSize = 17.sp)
                     Text(
-                        "勾选 1~6 句歌词生成极简海报（已选 ${selectedIndices.size} 句）",
+                        "已默认选中当前句，可增减 1~6 句（当前 ${selectedIndices.size} 句）",
                         color = SaltTheme.colors.subText,
                         fontSize = 11.sp
                     )
@@ -426,10 +429,112 @@ fun LyricPosterSheet(
                 }
             }
 
-            LazyColumn(
+            // Live WYSIWYG Poster Preview Card
+            val previewLines = selectedIndices.sorted().mapNotNull { lines.getOrNull(it) }
+            val previewOuterBg = if (darkCard) Color(0xFF161614) else Color(0xFFF5F2EA)
+            val previewCardBg = if (darkCard) Color(0xFF21201C) else Color(0xFFFFFEFB)
+            val previewMainText = if (darkCard) Color(0xFFF2EFE6) else Color(0xFF22211D)
+            val previewSubText = if (darkCard) Color(0xFFA7A295) else Color(0xFF6E6A5E)
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 260.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(previewOuterBg)
+                    .border(Dp.Hairline, SaltTheme.colors.stroke, RoundedCornerShape(8.dp))
+                    .padding(12.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(previewCardBg)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(28.dp)
+                            .heightIn(min = 3.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(accentColor)
+                    )
+                    Text(
+                        text = "“",
+                        color = accentColor,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (previewLines.isEmpty()) {
+                        Text(
+                            text = "请在下方勾选至少一句歌词",
+                            color = previewSubText,
+                            fontSize = 13.sp
+                        )
+                    } else {
+                        previewLines.forEach { pLine ->
+                            Text(
+                                text = pLine.text,
+                                color = previewMainText,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            pLine.secondaryText?.takeIf { it.isNotBlank() }?.let { zh ->
+                                Text(
+                                    text = zh,
+                                    color = previewSubText,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                            .heightIn(min = 1.dp)
+                            .background(previewSubText.copy(alpha = 0.2f))
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = track.title,
+                                color = previewMainText,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${track.artist} · ${track.album}",
+                                color = previewSubText,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = "HELIUM MUSIC",
+                            color = accentColor,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 190.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(SaltTheme.colors.background)
                     .border(Dp.Hairline, SaltTheme.colors.stroke, RoundedCornerShape(8.dp))
@@ -437,9 +542,11 @@ fun LyricPosterSheet(
             ) {
                 itemsIndexed(lines) { idx, line ->
                     val checked = idx in selectedIndices
+                    val isCurrentLine = idx == safeActive
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .background(if (isCurrentLine) accentColor.copy(alpha = 0.08f) else Color.Transparent)
                             .clickable {
                                 selectedIndices = if (checked) {
                                     selectedIndices - idx
@@ -459,9 +566,10 @@ fun LyricPosterSheet(
                         Spacer(modifier = Modifier.width(8.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = line.text,
+                                text = if (isCurrentLine) "▶ ${line.text}" else line.text,
+                                color = if (isCurrentLine) accentColor else SaltTheme.colors.text,
                                 fontSize = 13.sp,
-                                fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
+                                fontWeight = if (checked || isCurrentLine) FontWeight.SemiBold else FontWeight.Normal,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )

@@ -129,6 +129,35 @@ private data class LastFmAlbumDto(
     val image: List<LastFmImageDto> = emptyList()
 )
 
+data class CoverCandidate(
+    val url: String,
+    val title: String,
+    val subtitle: String,
+    val sourceName: String
+)
+
+data class LyricsCandidate(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val album: String? = null,
+    val durationSec: Int? = null,
+    val syncedLyrics: String? = null,
+    val plainLyrics: String? = null,
+    val sourceName: String
+) {
+    val isSynced: Boolean get() = !syncedLyrics.isNullOrBlank()
+    val previewSnippet: String
+        get() {
+            val raw = syncedLyrics?.takeIf { it.isNotBlank() } ?: plainLyrics.orEmpty()
+            return raw.lineSequence()
+                .map { it.replace(Regex("\\[\\d{1,2}:\\d{2}(?:[.:]\\d{1,3})?\\]"), "").trim() }
+                .filter { it.isNotBlank() && !it.startsWith("[") }
+                .take(2)
+                .joinToString(" / ")
+        }
+}
+
 /**
  * Fetches missing covers, synced lyrics, and artist avatars/bios from open public APIs
  * (LRCLIB, iTunes Search, MusicBrainz/Cover Art Archive, Deezer, Wikipedia, plus optional
@@ -147,7 +176,36 @@ class MetadataEnrichmentService(
     private val lastFmBaseUrl: String = "https://ws.audioscrobbler.com"
 ) {
     companion object {
-        private const val USER_AGENT = "HeliumMusicPlayer/0.6.0 (https://github.com/0xhelium/HeliumMusicPlayer)"
+        private const val USER_AGENT = "HeliumMusicPlayer/0.7.0 (https://github.com/0xhelium/HeliumMusicPlayer)"
+
+        /**
+         * Returns true when the lyrics are already predominantly Chinese (and contain no Japanese kana
+         * or Korean hangul), so AI translation is unnecessary.
+         */
+        fun isPredominantlyChineseLyrics(lines: List<com.helium.musicplayer.core.model.LyricLine>): Boolean {
+            var cjkCount = 0
+            var otherLetterCount = 0
+            var hasKanaOrHangul = false
+            for (line in lines) {
+                for (ch in line.text) {
+                    val code = ch.code
+                    when {
+                        // Hiragana / Katakana / Hangul
+                        code in 0x3040..0x30FF || code in 0xAC00..0xD7AF -> {
+                            hasKanaOrHangul = true
+                            otherLetterCount++
+                        }
+                        // CJK Unified Ideographs
+                        code in 0x4E00..0x9FFF -> cjkCount++
+                        ch.isLetter() -> otherLetterCount++
+                    }
+                }
+            }
+            if (hasKanaOrHangul) return false
+            val total = cjkCount + otherLetterCount
+            if (total == 0) return false
+            return (cjkCount.toFloat() / total.toFloat()) >= 0.55f
+        }
     }
 
     private val json = Json {
@@ -157,6 +215,198 @@ class MetadataEnrichmentService(
 
     suspend fun getCachedTrackEnrichment(trackId: String): TrackMetadataEnrichmentEntity? {
         return runCatching { cacheDao?.getTrackMetadata(trackId) }.getOrNull()
+    }
+
+    suspend fun saveManualCover(trackId: String, coverUrl: String, sourceName: String = "手动替换") =
+        withContext(Dispatchers.IO) {
+            val existing = runCatching { cacheDao?.getTrackMetadata(trackId) }.getOrNull()
+            saveTrackEnrichment(trackId, existing, coverUrl = coverUrl, sourceName = sourceName)
+        }
+
+    suspend fun saveManualLyrics(
+        trackId: String,
+        syncedLrc: String?,
+        plainText: String?,
+        sourceName: String = "手动替换"
+    ) = withContext(Dispatchers.IO) {
+        val existing = runCatching { cacheDao?.getTrackMetadata(trackId) }.getOrNull()
+        val merged = TrackMetadataEnrichmentEntity(
+            trackId = trackId,
+            coverUrl = existing?.coverUrl,
+            lyricsLrc = syncedLrc?.takeIf { it.isNotBlank() },
+            lyricsPlain = plainText?.takeIf { it.isNotBlank() },
+            sourceName = sourceName,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        runCatching { cacheDao?.upsertTrackMetadata(merged) }
+    }
+
+    suspend fun searchCoverCandidates(
+        queryTitle: String,
+        queryArtist: String,
+        prefs: AppPreferences
+    ): List<CoverCandidate> = withContext(Dispatchers.IO) {
+        if (prefs.offlineModeEnabled) return@withContext emptyList()
+        val results = mutableListOf<CoverCandidate>()
+        val seenUrls = HashSet<String>()
+        val term = listOf(queryTitle, queryArtist)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != "未知艺术家" && it != "未知曲目" }
+            .joinToString(" ")
+        if (term.isBlank()) return@withContext emptyList()
+
+        // 1. iTunes Search (returns rich multiple high-res 600x600 candidates)
+        if (prefs.enrichUseItunes) {
+            for (country in listOf("cn", "us")) {
+                val url = "$itunesBaseUrl/search".toHttpUrlOrNull()?.newBuilder()
+                    ?.addQueryParameter("term", term)
+                    ?.addQueryParameter("entity", "song")
+                    ?.addQueryParameter("limit", "10")
+                    ?.addQueryParameter("country", country)
+                    ?.build()?.toString() ?: continue
+                val body = executeGet(url) ?: continue
+                val resp = runCatching { json.decodeFromString(ItunesSearchRespDto.serializer(), body) }.getOrNull()
+                    ?: continue
+                resp.results.forEach { item ->
+                    val rawArt = item.artworkUrl100?.takeIf { it.isNotBlank() } ?: return@forEach
+                    val hiRes = rawArt
+                        .replace("100x100bb", "600x600bb")
+                        .replace("100x100-", "600x600-")
+                    if (seenUrls.add(hiRes)) {
+                        results += CoverCandidate(
+                            url = hiRes,
+                            title = item.trackName?.ifBlank { item.collectionName } ?: queryTitle,
+                            subtitle = listOfNotNull(item.artistName, item.collectionName).joinToString(" · "),
+                            sourceName = "iTunes (${country.uppercase()})"
+                        )
+                    }
+                }
+                if (results.size >= 8) break
+            }
+        }
+
+        // 2. MusicBrainz + Cover Art Archive
+        if (prefs.enrichUseMusicBrainz && results.size < 12) {
+            val fakeTrack = Track(
+                id = "search",
+                sourceId = "search",
+                sourceType = com.helium.musicplayer.core.model.SourceType.LOCAL,
+                sourceName = "",
+                remoteId = "",
+                title = queryTitle,
+                artist = queryArtist,
+                album = "",
+                durationMs = 0L,
+                streamUrl = ""
+            )
+            fetchCoverFromMusicBrainz(fakeTrack)?.let { mbUrl ->
+                if (seenUrls.add(mbUrl)) {
+                    results += CoverCandidate(
+                        url = mbUrl,
+                        title = queryTitle,
+                        subtitle = queryArtist,
+                        sourceName = "CoverArtArchive"
+                    )
+                }
+            }
+        }
+
+        // 3. Optional Last.fm
+        if (prefs.lastFmApiKey.isNotBlank()) {
+            val fakeTrack = Track(
+                id = "search",
+                sourceId = "search",
+                sourceType = com.helium.musicplayer.core.model.SourceType.LOCAL,
+                sourceName = "",
+                remoteId = "",
+                title = queryTitle,
+                artist = queryArtist,
+                album = "",
+                durationMs = 0L,
+                streamUrl = ""
+            )
+            fetchCoverFromLastFm(fakeTrack, prefs.lastFmApiKey)?.let { lfmUrl ->
+                if (seenUrls.add(lfmUrl)) {
+                    results += CoverCandidate(
+                        url = lfmUrl,
+                        title = queryTitle,
+                        subtitle = queryArtist,
+                        sourceName = "Last.fm"
+                    )
+                }
+            }
+        }
+
+        results.take(15)
+    }
+
+    suspend fun searchLyricsCandidates(
+        queryTitle: String,
+        queryArtist: String,
+        prefs: AppPreferences
+    ): List<LyricsCandidate> = withContext(Dispatchers.IO) {
+        if (prefs.offlineModeEnabled) return@withContext emptyList()
+        val results = mutableListOf<LyricsCandidate>()
+        val cleanTitle = queryTitle.trim()
+        val cleanArtist = queryArtist.trim()
+            .takeUnless { it == "未知艺术家" || it.equals("Unknown Artist", true) }.orEmpty()
+        if (cleanTitle.isEmpty()) return@withContext emptyList()
+
+        // 1. Custom lyrics API if configured
+        if (prefs.customLyricsApiUrl.isNotBlank()) {
+            val fakeTrack = Track(
+                id = "search",
+                sourceId = "search",
+                sourceType = com.helium.musicplayer.core.model.SourceType.LOCAL,
+                sourceName = "",
+                remoteId = "",
+                title = cleanTitle,
+                artist = cleanArtist,
+                album = "",
+                durationMs = 0L,
+                streamUrl = ""
+            )
+            fetchCustomLyrics(fakeTrack, prefs.customLyricsApiUrl)?.let { (lrc, plain) ->
+                results += LyricsCandidate(
+                    id = "custom_0",
+                    title = cleanTitle,
+                    artist = cleanArtist.ifBlank { "未知艺术家" },
+                    syncedLyrics = lrc,
+                    plainLyrics = plain,
+                    sourceName = "自定义接口"
+                )
+            }
+        }
+
+        // 2. LRCLIB search (returns multiple synced/plain candidates)
+        if (prefs.enrichUseLrclib) {
+            val searchUrl = "$lrclibBaseUrl/api/search".toHttpUrlOrNull()?.newBuilder()?.apply {
+                addQueryParameter("track_name", cleanTitle)
+                if (cleanArtist.isNotBlank()) addQueryParameter("artist_name", cleanArtist)
+            }?.build()?.toString()
+            val searchBody = searchUrl?.let { executeGet(it) }
+            val list = searchBody?.let {
+                runCatching { json.decodeFromString<List<LrcLibItemDto>>(it) }.getOrNull()
+            }.orEmpty()
+            list
+                .filter { !it.syncedLyrics.isNullOrBlank() || !it.plainLyrics.isNullOrBlank() }
+                .sortedByDescending { !it.syncedLyrics.isNullOrBlank() }
+                .take(12)
+                .forEachIndexed { idx, item ->
+                    results += LyricsCandidate(
+                        id = "lrclib_${item.id}_$idx",
+                        title = item.trackName?.ifBlank { cleanTitle } ?: cleanTitle,
+                        artist = item.artistName?.ifBlank { cleanArtist } ?: cleanArtist,
+                        album = item.albumName?.takeIf { it.isNotBlank() },
+                        durationSec = item.duration?.toInt(),
+                        syncedLyrics = item.syncedLyrics?.takeIf { it.isNotBlank() },
+                        plainLyrics = item.plainLyrics?.takeIf { it.isNotBlank() },
+                        sourceName = "LRCLIB"
+                    )
+                }
+        }
+
+        results
     }
 
     suspend fun fetchMissingLyrics(

@@ -742,6 +742,10 @@ class PlaybackController(
             onFeedback("当前歌曲暂无可翻译的同步歌词")
             return
         }
+        if (com.helium.musicplayer.data.metadata.MetadataEnrichmentService.isPredominantlyChineseLyrics(currentLyrics.syncedLines)) {
+            onFeedback("当前歌词已是中文，无需翻译")
+            return
+        }
         val service = deepSeekService ?: return
         if (_state.value.isTranslatingLyrics) return
 
@@ -985,12 +989,71 @@ class PlaybackController(
         }
     }
 
+    fun applyManualCover(trackId: String, coverUrl: String, sourceName: String = "手动替换") {
+        scope.launch {
+            metadataEnrichmentService?.saveManualCover(trackId, coverUrl, sourceName)
+            applyEnrichedCoverToQueue(trackId, coverUrl)
+            // Also update Media3 session artwork for the current item
+            val mc = controller
+            if (mc != null && _state.value.currentTrack?.id == trackId) {
+                val curIdx = mc.currentMediaItemIndex
+                val curItem = mc.currentMediaItem
+                if (curItem != null) {
+                    val uri = runCatching { Uri.parse(coverUrl) }.getOrNull()
+                    val updatedMeta = curItem.mediaMetadata.buildUpon()
+                        .setArtworkUri(uri)
+                        .build()
+                    runCatching {
+                        mc.replaceMediaItem(curIdx, curItem.buildUpon().setMediaMetadata(updatedMeta).build())
+                    }
+                }
+            }
+        }
+    }
+
+    fun applyManualLyrics(
+        trackId: String,
+        syncedLrc: String?,
+        plainText: String?,
+        sourceName: String = "手动替换"
+    ) {
+        scope.launch {
+            metadataEnrichmentService?.saveManualLyrics(trackId, syncedLrc, plainText, sourceName)
+            val parsed = when {
+                !syncedLrc.isNullOrBlank() -> com.helium.musicplayer.source.local.LrcParser.parse(syncedLrc)
+                    ?: com.helium.musicplayer.core.model.Lyrics(plainText = syncedLrc.trim())
+                !plainText.isNullOrBlank() -> com.helium.musicplayer.source.local.LrcParser.parse(plainText)
+                    ?: com.helium.musicplayer.core.model.Lyrics(plainText = plainText.trim())
+                else -> null
+            }
+            lyricsCache[trackId] = parsed
+            loadedLyricsTrackId = trackId
+            if (_state.value.currentTrack?.id == trackId) {
+                _state.update {
+                    it.copy(
+                        lyrics = parsed,
+                        isLoadingLyrics = false,
+                        hasAiTranslation = parsed?.syncedLines?.any { l -> !l.secondaryText.isNullOrBlank() } == true
+                    )
+                }
+                pushVivoLyricsNow(force = true)
+            }
+        }
+    }
+
     private fun maybeEnrichMissingCover(track: Track) {
-        if (!track.coverArtUrl.isNullOrBlank()) return
         val enricher = metadataEnrichmentService ?: return
-        if (!latestPreferences.metadataEnrichEnabled || !latestPreferences.enrichCoversEnabled) return
         coverEnrichJob?.cancel()
         coverEnrichJob = scope.launch {
+            // 1. Always check if the user previously saved a manual/enriched cover override in Room
+            val cachedOverride = enricher.getCachedTrackEnrichment(track.id)?.coverUrl?.takeIf { it.isNotBlank() }
+            if (cachedOverride != null && cachedOverride != track.coverArtUrl) {
+                applyEnrichedCoverToQueue(track.id, cachedOverride)
+                return@launch
+            }
+            // 2. Otherwise auto-enrich only when track has no cover art
+            if (!track.coverArtUrl.isNullOrBlank()) return@launch
+            if (!latestPreferences.metadataEnrichEnabled || !latestPreferences.enrichCoversEnabled) return@launch
             val coverUrl = enricher.fetchMissingCoverUrl(track, latestPreferences, forceRefresh = false)
             if (!coverUrl.isNullOrBlank()) {
                 applyEnrichedCoverToQueue(track.id, coverUrl)
@@ -999,12 +1062,13 @@ class PlaybackController(
     }
 
     private fun applyEnrichedCoverToQueue(trackId: String, coverUrl: String) {
+        val cacheBustKey = "enriched:$trackId:${coverUrl.hashCode()}"
         activeQueue = activeQueue.map {
-            if (it.id == trackId) it.copy(coverArtUrl = coverUrl, coverArtKey = "enriched:$trackId") else it
+            if (it.id == trackId) it.copy(coverArtUrl = coverUrl, coverArtKey = cacheBustKey) else it
         }
         _state.update { state ->
             val updatedCurrent = if (state.currentTrack?.id == trackId) {
-                state.currentTrack.copy(coverArtUrl = coverUrl, coverArtKey = "enriched:$trackId")
+                state.currentTrack.copy(coverArtUrl = coverUrl, coverArtKey = cacheBustKey)
             } else state.currentTrack
             state.copy(currentTrack = updatedCurrent, queue = activeQueue)
         }
@@ -1031,10 +1095,21 @@ class PlaybackController(
         lyricsJob?.cancel()
         lyricsJob = scope.launch {
             _state.update { it.copy(lyrics = null, isLoadingLyrics = true, hasAiTranslation = false) }
-            val nativeResult = libraryRepository.getLyrics(track).getOrNull()
-                ?.takeUnless { it.isEmpty }
-            // Fallback to open public lyrics APIs (LRCLIB / Custom API) when source has no lyrics
-            val rawResult = nativeResult
+            // 1. Check user's manual/cached Room lyrics override first
+            val overrideEntity = metadataEnrichmentService?.getCachedTrackEnrichment(track.id)
+            val cachedLrc = overrideEntity?.lyricsLrc?.takeIf { it.isNotBlank() }
+            val cachedPlain = overrideEntity?.lyricsPlain?.takeIf { it.isNotBlank() }
+            val overrideLyrics = when {
+                cachedLrc != null ->
+                    com.helium.musicplayer.source.local.LrcParser.parse(cachedLrc)
+                cachedPlain != null ->
+                    com.helium.musicplayer.source.local.LrcParser.parse(cachedPlain)
+                        ?: com.helium.musicplayer.core.model.Lyrics(plainText = cachedPlain.trim())
+                else -> null
+            }?.takeUnless { it.isEmpty }
+
+            val rawResult = overrideLyrics
+                ?: libraryRepository.getLyrics(track).getOrNull()?.takeUnless { it.isEmpty }
                 ?: metadataEnrichmentService?.fetchMissingLyrics(track, latestPreferences, forceRefresh = false)
             // Automatically merge any previously cached AI bilingual translation from Room (0 tokens, instant!)
             var hasTranslation = rawResult?.syncedLines?.any { !it.secondaryText.isNullOrBlank() } == true

@@ -102,6 +102,7 @@ fun HomeScreen(
     moodTagBuckets: Map<String, List<Track>> = emptyMap(),
     taggedTrackCount: Int = 0,
     isTaggingMoods: Boolean = false,
+    moodTagProgressText: String? = null,
     moodTagError: String? = null,
     currentTrackId: String?,
     onOpenSearch: () -> Unit,
@@ -267,14 +268,6 @@ fun HomeScreen(
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold
                 )
-                Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = "为你从「$serverHostLabel」挑选 — 接着听、发现新的、回到熟悉的",
-                    color = Color.White.copy(alpha = 0.88f),
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -426,23 +419,33 @@ fun HomeScreen(
                                 fontSize = 11.sp
                             )
                         }
+                        val remainingCount = (totalKnown - taggedTrackCount).coerceAtLeast(0)
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(SaltTheme.colors.highlight.copy(alpha = 0.14f))
-                                .clickable(enabled = !isTaggingMoods) {
-                                    if (preferences.hasDeepSeekConfigured) onTagMoods() else onOpenSettings()
+                                .background(
+                                    if (isTaggingMoods) Color(0xFFE53935).copy(alpha = 0.14f)
+                                    else SaltTheme.colors.highlight.copy(alpha = 0.14f)
+                                )
+                                .clickable {
+                                    if (isTaggingMoods) {
+                                        onTagMoods()
+                                    } else if (preferences.hasDeepSeekConfigured) {
+                                        onTagMoods()
+                                    } else {
+                                        onOpenSettings()
+                                    }
                                 }
                                 .padding(horizontal = 9.dp, vertical = 5.dp)
                         ) {
                             Text(
                                 text = when {
-                                    isTaggingMoods -> "归类中..."
-                                    taggedTrackCount == 0 -> "开始分类"
-                                    taggedTrackCount < totalKnown -> "继续分类 (+120)"
+                                    isTaggingMoods -> moodTagProgressText ?: "归类中 · 点此停止"
+                                    taggedTrackCount == 0 -> "一键全量分类"
+                                    remainingCount > 0 -> "继续分类 (剩 $remainingCount 首)"
                                     else -> "已完成"
                                 },
-                                color = SaltTheme.colors.highlight,
+                                color = if (isTaggingMoods) Color(0xFFE53935) else SaltTheme.colors.highlight,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
