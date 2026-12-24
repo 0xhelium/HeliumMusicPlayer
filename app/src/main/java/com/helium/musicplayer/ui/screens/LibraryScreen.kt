@@ -266,6 +266,7 @@ fun LibraryScreen(
             }
         } else {
             Box(modifier = Modifier.weight(1f)) {
+                val showAddServerAction = preferences.servers.none { it.enabled }
                 when (libraryState.selectedTab) {
                     LibraryTab.TRACKS -> TracksListContent(
                         tracks = libraryState.tracks,
@@ -274,6 +275,7 @@ fun LibraryScreen(
                         activeDownloads = activeDownloads,
                         hasMore = libraryState.hasMoreTracks,
                         isLoadingMore = libraryState.isLoadingMoreTracks,
+                        showAddServerAction = showAddServerAction,
                         onLoadMore = onLoadMoreTracks,
                         onPlayTracks = onPlayTracks,
                         onPlayNext = onPlayNext,
@@ -291,6 +293,7 @@ fun LibraryScreen(
                         selectedType = libraryState.albumListType,
                         hasMore = libraryState.hasMoreAlbums,
                         isLoadingMore = libraryState.isLoadingMoreAlbums,
+                        showAddServerAction = showAddServerAction,
                         onLoadMore = onLoadMoreAlbums,
                         onSelectType = onSelectAlbumListType,
                         onOpenAlbum = onOpenAlbum,
@@ -299,6 +302,7 @@ fun LibraryScreen(
 
                     LibraryTab.ARTISTS -> ArtistsListContent(
                         artists = libraryState.artists,
+                        showAddServerAction = showAddServerAction,
                         onOpenArtist = onOpenArtist,
                         onAddServer = onAddServer
                     )
@@ -306,6 +310,7 @@ fun LibraryScreen(
                     LibraryTab.PLAYLISTS -> PlaylistsListContent(
                         playlists = libraryState.playlists,
                         writableSources = writablePlaylistSources,
+                        showAddServerAction = showAddServerAction,
                         onOpenPlaylist = onOpenPlaylist,
                         onCreatePlaylist = onCreatePlaylist,
                         onAddServer = onAddServer
@@ -318,6 +323,7 @@ fun LibraryScreen(
                         activeDownloads = activeDownloads,
                         hasMore = false,
                         isLoadingMore = false,
+                        showAddServerAction = false,
                         onLoadMore = {},
                         onPlayTracks = onPlayTracks,
                         onPlayNext = onPlayNext,
@@ -345,6 +351,7 @@ private fun TracksListContent(
     activeDownloads: Map<String, Float>,
     hasMore: Boolean,
     isLoadingMore: Boolean,
+    showAddServerAction: Boolean,
     onLoadMore: () -> Unit,
     onPlayTracks: (List<Track>, Int) -> Unit,
     onPlayNext: (Track) -> Unit,
@@ -362,6 +369,7 @@ private fun TracksListContent(
         EmptyLibraryCard(
             title = emptyTitle,
             subtitle = emptySubtitle,
+            showAddServerAction = showAddServerAction,
             onAddServer = onAddServer
         )
         return
@@ -466,6 +474,7 @@ private fun AlbumsGridContent(
     selectedType: AlbumListType,
     hasMore: Boolean,
     isLoadingMore: Boolean,
+    showAddServerAction: Boolean,
     onLoadMore: () -> Unit,
     onSelectType: (AlbumListType) -> Unit,
     onOpenAlbum: (Album) -> Unit,
@@ -496,6 +505,7 @@ private fun AlbumsGridContent(
             EmptyLibraryCard(
                 title = "暂无专辑",
                 subtitle = "连接远程服务器或扫描本地歌曲后将在此展示专辑",
+                showAddServerAction = showAddServerAction,
                 onAddServer = onAddServer
             )
             return
@@ -590,6 +600,7 @@ private fun AlbumsGridContent(
 @Composable
 private fun ArtistsListContent(
     artists: List<Artist>,
+    showAddServerAction: Boolean,
     onOpenArtist: (Artist) -> Unit,
     onAddServer: () -> Unit
 ) {
@@ -597,6 +608,7 @@ private fun ArtistsListContent(
         EmptyLibraryCard(
             title = "暂无歌手",
             subtitle = "连接远程服务器或扫描本地歌曲后将在此展示歌手列表",
+            showAddServerAction = showAddServerAction,
             onAddServer = onAddServer
         )
         return
@@ -693,6 +705,7 @@ private fun ArtistsListContent(
 private fun PlaylistsListContent(
     playlists: List<Playlist>,
     writableSources: List<Pair<String, String>>,
+    showAddServerAction: Boolean,
     onOpenPlaylist: (Playlist) -> Unit,
     onCreatePlaylist: (String, String) -> Unit,
     onAddServer: () -> Unit
@@ -731,6 +744,7 @@ private fun PlaylistsListContent(
             EmptyLibraryCard(
                 title = "暂无歌单",
                 subtitle = "连接 Navidrome 或 Jellyfin 服务器后会自动同步在线歌单，也支持直接新建歌单",
+                showAddServerAction = showAddServerAction,
                 onAddServer = onAddServer
             )
         } else {
@@ -835,6 +849,7 @@ private fun PlaylistsListContent(
 private fun EmptyLibraryCard(
     title: String,
     subtitle: String,
+    showAddServerAction: Boolean = true,
     onAddServer: () -> Unit
 ) {
     Box(
@@ -868,13 +883,15 @@ private fun EmptyLibraryCard(
                     color = SaltTheme.colors.subText,
                     style = SaltTheme.textStyles.sub
                 )
-                Spacer(modifier = Modifier.height(16.dp))
-                Button(
-                    onClick = onAddServer,
-                    text = "添加远程音乐服务器",
-                    type = ButtonType.Highlight,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                if (showAddServerAction) {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Button(
+                        onClick = onAddServer,
+                        text = "添加远程音乐服务器",
+                        type = ButtonType.Highlight,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         }
     }

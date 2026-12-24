@@ -36,7 +36,6 @@ import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
@@ -99,6 +98,7 @@ fun HomeScreen(
     preferences: AppPreferences,
     libraryState: LibraryUiState,
     dashboardState: HomeDashboardUiState,
+    aiInsightState: com.helium.musicplayer.ui.AiInsightUiState,
     currentTrackId: String?,
     onOpenSearch: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -106,6 +106,8 @@ fun HomeScreen(
     onNavigateLibraryTab: (LibraryTab) -> Unit,
     onNavigatePlaylistsTab: () -> Unit,
     onPlayMix: (MixKind) -> Unit,
+    onOpenAiPlaylist: () -> Unit,
+    onGenerateAiInsight: () -> Unit,
     onPlayTracks: (List<Track>, Int) -> Unit,
     onToggleStar: (Track) -> Unit,
     onOpenAlbum: (Album) -> Unit,
@@ -196,13 +198,6 @@ fun HomeScreen(
                     Icon(
                         imageVector = Icons.Rounded.Search,
                         contentDescription = "搜索",
-                        tint = SaltTheme.colors.text
-                    )
-                }
-                IconButton(onClick = { onPlayMix(MixKind.RANDOM_ROAM) }) {
-                    Icon(
-                        imageVector = Icons.Rounded.Radio,
-                        contentDescription = "随机电台",
                         tint = SaltTheme.colors.text
                     )
                 }
@@ -299,6 +294,39 @@ fun HomeScreen(
                     contentPadding = PaddingValues(horizontal = 14.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .clip(smallShape)
+                                .background(SaltTheme.colors.highlight.copy(alpha = 0.14f))
+                                .border(1.dp, SaltTheme.colors.highlight.copy(alpha = 0.6f), smallShape)
+                                .clickable(onClick = onOpenAiPlaylist)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(SaltTheme.colors.highlight),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = SaltTheme.colors.onHighlight,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Text(
+                                text = "AI 歌单",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = SaltTheme.colors.highlight
+                            )
+                        }
+                    }
                     val itemsData = listOf(
                         Triple(MixKind.FREQUENT_HITS, Icons.Rounded.LocalFireDepartment, Color(0xFF8A731F)),
                         Triple(MixKind.FAVORITE_MIX, Icons.Rounded.Favorite, Color(0xFFB82B36)),
@@ -580,7 +608,11 @@ fun HomeScreen(
             ListeningStatsCard(
                 stats = dashboardState.stats,
                 windowDays = dashboardState.statsWindowDays,
+                aiInsightState = aiInsightState,
+                hasDeepSeekConfigured = preferences.hasDeepSeekConfigured,
                 onSelectWindow = onSelectStatsWindow,
+                onGenerateAiInsight = onGenerateAiInsight,
+                onOpenSettings = onOpenSettings,
                 modifier = Modifier.padding(horizontal = 14.dp)
             )
         }
@@ -960,7 +992,11 @@ private fun ArrivalCoverCard(
 private fun ListeningStatsCard(
     stats: ListeningStatsSummary,
     windowDays: Int,
+    aiInsightState: com.helium.musicplayer.ui.AiInsightUiState,
+    hasDeepSeekConfigured: Boolean,
     onSelectWindow: (Int) -> Unit,
+    onGenerateAiInsight: () -> Unit,
+    onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val cardShape = RoundedCornerShape(8.dp)
@@ -1253,28 +1289,85 @@ private fun ListeningStatsCard(
             }
         }
 
-        // Bottom natural-language habit insight bar
-        Row(
+        // Bottom natural-language habit insight bar + AI taste commentary
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(smallShape)
                 .background(SaltTheme.colors.background)
                 .padding(horizontal = 10.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.AutoAwesome,
-                contentDescription = null,
-                tint = accent,
-                modifier = Modifier.size(15.dp)
-            )
-            Text(
-                text = stats.peakInsight,
-                color = SaltTheme.colors.text,
-                fontSize = 12.sp,
-                modifier = Modifier.weight(1f)
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = stats.peakInsight,
+                    color = SaltTheme.colors.text,
+                    fontSize = 12.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(accent.copy(alpha = 0.14f))
+                        .clickable(enabled = !aiInsightState.isGenerating) {
+                            if (hasDeepSeekConfigured) onGenerateAiInsight() else onOpenSettings()
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = when {
+                            aiInsightState.isGenerating -> "点评中..."
+                            aiInsightState.insight != null -> "刷新 AI 点评"
+                            else -> "AI 口味点评"
+                        },
+                        color = accent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            aiInsightState.error?.let { err ->
+                Text(
+                    text = err,
+                    color = Color(0xFFD32F2F),
+                    fontSize = 11.sp
+                )
+            }
+
+            aiInsightState.insight?.let { insight ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(accent.copy(alpha = 0.08f))
+                        .border(Dp.Hairline, accent.copy(alpha = 0.3f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "DeepSeek 画像 · ${insight.personaTag}",
+                        color = accent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = insight.summary,
+                        color = SaltTheme.colors.text,
+                        fontSize = 12.sp
+                    )
+                }
+            }
         }
     }
 }

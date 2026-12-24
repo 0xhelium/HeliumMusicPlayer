@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -108,6 +109,21 @@ data class UpdateUiState(
     val statusText: String? = null
 )
 
+data class AiPlaylistUiState(
+    val isGenerating: Boolean = false,
+    val isSavingToServer: Boolean = false,
+    val candidatePoolSizeHint: Int = 0,
+    val playlist: com.helium.musicplayer.data.ai.AiGeneratedPlaylist? = null,
+    val error: String? = null,
+    val savedBanner: String? = null
+)
+
+data class AiInsightUiState(
+    val isGenerating: Boolean = false,
+    val insight: com.helium.musicplayer.data.ai.AiListeningInsight? = null,
+    val error: String? = null
+)
+
 class HeliumViewModel(
     private val configStore: ServerConfigStore,
     private val localSource: LocalMusicSource,
@@ -117,6 +133,7 @@ class HeliumViewModel(
     private val audioCacheManager: AudioCacheManager,
     private val networkMonitor: NetworkQualityMonitor,
     val updateChecker: com.helium.musicplayer.update.GitHubUpdateChecker,
+    private val deepSeekService: com.helium.musicplayer.data.ai.DeepSeekService,
     private val cacheDao: com.helium.musicplayer.data.db.LibraryCacheDao,
     private val getCoverCacheBytes: () -> Long,
     private val clearCoverCacheAction: () -> Unit
@@ -197,21 +214,30 @@ class HeliumViewModel(
     private val _updateState = MutableStateFlow(UpdateUiState())
     val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
 
+    private val _aiPlaylistState = MutableStateFlow(AiPlaylistUiState())
+    val aiPlaylistState: StateFlow<AiPlaylistUiState> = _aiPlaylistState.asStateFlow()
+
+    private val _aiInsightState = MutableStateFlow(AiInsightUiState())
+    val aiInsightState: StateFlow<AiInsightUiState> = _aiInsightState.asStateFlow()
+
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
     private var libraryJob: Job? = null
     private var searchJob: Job? = null
     private var bannerJob: Job? = null
+    private var aiPlaylistJob: Job? = null
 
     init {
         playbackController.connect()
         refreshCacheSize()
         checkForUpdates(manual = false)
         viewModelScope.launch {
-            configStore.preferencesFlow.collectLatest { prefs ->
-                loadLibrary(prefs, _libraryState.value.albumListType)
-            }
+            configStore.preferencesFlow
+                .distinctUntilChangedBy { Triple(it.servers, it.localEnabled, it.selectedSourceFilter) }
+                .collectLatest { prefs ->
+                    loadLibrary(prefs, _libraryState.value.albumListType)
+                }
         }
     }
 
@@ -781,6 +807,159 @@ class HeliumViewModel(
         }
     }
 
+    fun updateDeepSeekConfig(
+        apiKey: String,
+        baseUrl: String,
+        model: String,
+        candidateLimit: Int
+    ) {
+        viewModelScope.launch {
+            configStore.updateDeepSeekConfig(
+                apiKey = apiKey,
+                baseUrl = baseUrl,
+                model = model,
+                candidateLimit = candidateLimit
+            )
+            showBanner("已保存 DeepSeek 配置")
+        }
+    }
+
+    suspend fun testDeepSeekConnection(
+        apiKey: String,
+        baseUrl: String,
+        model: String
+    ): Result<String> {
+        return deepSeekService.testConnection(
+            apiKey = apiKey,
+            baseUrl = baseUrl,
+            model = model
+        )
+    }
+
+    fun generateAiPlaylist(
+        scenePrompt: String? = null,
+        targetCount: Int = 25
+    ) {
+        val prefs = preferences.value
+        if (!prefs.hasDeepSeekConfigured) {
+            _aiPlaylistState.update {
+                it.copy(error = "请先在「设置 → AI 智能歌单 (DeepSeek)」中填写 API Key")
+            }
+            return
+        }
+        val lib = _libraryState.value
+        val totalAvailable = (lib.tracks + lib.starredTracks).distinctBy { it.id }.size
+        val poolHint = minOf(totalAvailable, prefs.deepSeekCandidateLimit)
+
+        aiPlaylistJob?.cancel()
+        aiPlaylistJob = viewModelScope.launch {
+            _aiPlaylistState.update {
+                it.copy(
+                    isGenerating = true,
+                    candidatePoolSizeHint = poolHint,
+                    error = null,
+                    savedBanner = null
+                )
+            }
+            val result = deepSeekService.generatePlaylist(
+                apiKey = prefs.deepSeekApiKey,
+                baseUrl = prefs.deepSeekBaseUrl,
+                model = prefs.deepSeekModel,
+                tracks = lib.tracks,
+                starredTracks = lib.starredTracks,
+                history = recentPlayHistory.value,
+                scenePrompt = scenePrompt,
+                targetCount = targetCount,
+                candidateLimit = prefs.deepSeekCandidateLimit
+            )
+            result.onSuccess { generated ->
+                _aiPlaylistState.update {
+                    it.copy(
+                        isGenerating = false,
+                        playlist = generated,
+                        error = null
+                    )
+                }
+            }.onFailure { err ->
+                _aiPlaylistState.update {
+                    it.copy(
+                        isGenerating = false,
+                        error = err.message ?: "生成歌单失败，请稍后重试"
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveAiPlaylistToServer(sourceId: String, customName: String? = null) {
+        val generated = _aiPlaylistState.value.playlist ?: return
+        val remoteIds = generated.picks
+            .map { it.track }
+            .filter { it.sourceId == sourceId }
+            .map { it.remoteId }
+            .distinct()
+        if (remoteIds.isEmpty()) {
+            showBanner("当前 AI 歌单中没有属于该远程服务器的歌曲")
+            return
+        }
+        val name = (customName?.trim()?.takeIf { it.isNotBlank() } ?: generated.title).take(48)
+        viewModelScope.launch {
+            _aiPlaylistState.update { it.copy(isSavingToServer = true, savedBanner = null) }
+            val res = libraryRepository.createPlaylist(
+                sourceId = sourceId,
+                name = name,
+                initialRemoteTrackIds = remoteIds
+            )
+            res.onSuccess {
+                _aiPlaylistState.update {
+                    it.copy(
+                        isSavingToServer = false,
+                        savedBanner = "已保存为在线歌单「$name」（${remoteIds.size} 首）"
+                    )
+                }
+                showBanner("已保存歌单「$name」至服务器")
+                refreshLibrary(clearLocalCache = false)
+            }.onFailure { err ->
+                _aiPlaylistState.update {
+                    it.copy(
+                        isSavingToServer = false,
+                        error = "保存歌单失败：${err.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun generateAiListeningInsight() {
+        val prefs = preferences.value
+        if (!prefs.hasDeepSeekConfigured) {
+            showBanner("请先在设置中填写 DeepSeek API Key")
+            return
+        }
+        if (_aiInsightState.value.isGenerating) return
+        val stats = homeDashboardState.value.stats
+        val tracks = _libraryState.value.tracks
+        val history = recentPlayHistory.value
+        viewModelScope.launch {
+            _aiInsightState.update { it.copy(isGenerating = true, error = null) }
+            val res = deepSeekService.generateListeningInsight(
+                apiKey = prefs.deepSeekApiKey,
+                baseUrl = prefs.deepSeekBaseUrl,
+                model = prefs.deepSeekModel,
+                stats = stats,
+                tracks = tracks,
+                history = history
+            )
+            res.onSuccess { insight ->
+                _aiInsightState.update { it.copy(isGenerating = false, insight = insight, error = null) }
+            }.onFailure { err ->
+                _aiInsightState.update {
+                    it.copy(isGenerating = false, error = err.message ?: "AI 点评生成失败")
+                }
+            }
+        }
+    }
+
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -793,6 +972,7 @@ class HeliumViewModel(
                 audioCacheManager = container.audioCacheManager,
                 networkMonitor = container.networkMonitor,
                 updateChecker = container.updateChecker,
+                deepSeekService = container.deepSeekService,
                 cacheDao = container.database.libraryCacheDao(),
                 getCoverCacheBytes = { container.getCoverCacheSizeBytes() },
                 clearCoverCacheAction = { container.clearCoverCache() }

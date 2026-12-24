@@ -21,12 +21,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,9 +52,15 @@ import com.helium.musicplayer.data.AppPreferences
 import com.helium.musicplayer.data.db.OfflineTrackEntity
 import com.helium.musicplayer.ui.components.FilterPill
 import com.helium.musicplayer.ui.components.formatFileSize
+import com.moriafly.salt.ui.Button
+import com.moriafly.salt.ui.ButtonType
 import com.moriafly.salt.ui.Item
 import com.moriafly.salt.ui.ItemArrowType
 import com.moriafly.salt.ui.ItemDivider
+import com.moriafly.salt.ui.ItemEdit
+import com.moriafly.salt.ui.ItemEditPassword
+import com.moriafly.salt.ui.ItemInfo
+import com.moriafly.salt.ui.ItemInfoType
 import com.moriafly.salt.ui.ItemOuterTitle
 import com.moriafly.salt.ui.ItemSwitcher
 import com.moriafly.salt.ui.ItemValue
@@ -56,6 +69,7 @@ import com.moriafly.salt.ui.SaltTheme
 import com.moriafly.salt.ui.Text
 import com.moriafly.salt.ui.TitleBar
 import com.moriafly.salt.ui.UnstableSaltUiApi
+import kotlinx.coroutines.launch
 
 @OptIn(UnstableSaltUiApi::class, ExperimentalLayoutApi::class)
 @Composable
@@ -80,10 +94,23 @@ fun SettingsScreen(
     onClearStreamCache: () -> Unit,
     onClearCoverCache: () -> Unit,
     onClearAllOffline: () -> Unit,
+    onSaveDeepSeekConfig: (apiKey: String, baseUrl: String, model: String, candidateLimit: Int) -> Unit,
+    onTestDeepSeekConnection: suspend (apiKey: String, baseUrl: String, model: String) -> Result<String>,
     updateState: com.helium.musicplayer.ui.UpdateUiState,
     onCheckForUpdates: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val scope = rememberCoroutineScope()
+    var dsApiKey by remember(preferences.deepSeekApiKey) { mutableStateOf(preferences.deepSeekApiKey) }
+    var dsBaseUrl by remember(preferences.deepSeekBaseUrl) { mutableStateOf(preferences.deepSeekBaseUrl) }
+    var dsModel by remember(preferences.deepSeekModel) { mutableStateOf(preferences.deepSeekModel) }
+    var dsCandidateLimit by remember(preferences.deepSeekCandidateLimit) {
+        mutableIntStateOf(preferences.deepSeekCandidateLimit)
+    }
+    var showAdvancedAi by remember { mutableStateOf(false) }
+    var isTestingAi by remember { mutableStateOf(false) }
+    var aiTestMessage by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -129,6 +156,105 @@ fun SettingsScreen(
                     text = "添加更多远程音乐服务器",
                     iconPainter = rememberVectorPainter(Icons.Rounded.Add)
                 )
+            }
+        }
+
+        ItemOuterTitle(text = "AI 智能歌单（DeepSeek）")
+        RoundedColumn {
+            Item(
+                onClick = { showAdvancedAi = !showAdvancedAi },
+                text = if (preferences.hasDeepSeekConfigured) "DeepSeek 已配置" else "配置 DeepSeek API",
+                sub = if (preferences.hasDeepSeekConfigured) {
+                    "模型：${preferences.deepSeekModel} · 候选池上限 ${preferences.deepSeekCandidateLimit} 首（点击展开高级选项）"
+                } else {
+                    "填写 API Key 后可根据常听曲目或场景自动策划歌单与听歌点评"
+                },
+                iconPainter = rememberVectorPainter(Icons.Rounded.AutoAwesome),
+                tag = if (preferences.hasDeepSeekConfigured) "已启用" else null
+            )
+            ItemDivider()
+            ItemEditPassword(
+                text = dsApiKey,
+                onChange = { dsApiKey = it },
+                hint = "DeepSeek API Key（sk-...）"
+            )
+            if (showAdvancedAi) {
+                ItemDivider()
+                ItemEdit(
+                    text = dsBaseUrl,
+                    onChange = { dsBaseUrl = it },
+                    hint = "接口地址（默认 https://api.deepseek.com）"
+                )
+                ItemDivider()
+                ItemEdit(
+                    text = dsModel,
+                    onChange = { dsModel = it },
+                    hint = "模型名称（如 deepseek-chat / deepseek-reasoner）"
+                )
+            }
+            ItemDivider()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "AI 选曲候选池上限（越大覆盖越全，单次消耗约 0.01 元）",
+                    color = SaltTheme.colors.subText,
+                    style = SaltTheme.textStyles.sub
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(300, 450, 500).forEach { limit ->
+                        FilterPill(
+                            label = "$limit 首",
+                            selected = dsCandidateLimit == limit,
+                            onClick = { dsCandidateLimit = limit },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            if (!isTestingAi) {
+                                scope.launch {
+                                    isTestingAi = true
+                                    aiTestMessage = null
+                                    val res = onTestDeepSeekConnection(dsApiKey, dsBaseUrl, dsModel)
+                                    isTestingAi = false
+                                    aiTestMessage = res.fold(
+                                        onSuccess = { true to it },
+                                        onFailure = { false to (it.message ?: "连接失败") }
+                                    )
+                                }
+                            }
+                        },
+                        text = if (isTestingAi) "测试中..." else "测试连接",
+                        type = ButtonType.Sub,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            onSaveDeepSeekConfig(dsApiKey, dsBaseUrl, dsModel, dsCandidateLimit)
+                        },
+                        text = "保存配置",
+                        type = ButtonType.Highlight,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                aiTestMessage?.let { (ok, msg) ->
+                    ItemInfo(
+                        text = msg,
+                        infoType = if (ok) ItemInfoType.Success else ItemInfoType.Warning
+                    )
+                }
             }
         }
 
