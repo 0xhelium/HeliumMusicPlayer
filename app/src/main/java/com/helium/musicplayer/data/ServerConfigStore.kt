@@ -36,7 +36,12 @@ data class AppPreferences(
     val deepSeekApiKey: String = "",
     val deepSeekBaseUrl: String = DEFAULT_DEEPSEEK_BASE_URL,
     val deepSeekModel: String = DEFAULT_DEEPSEEK_MODEL,
-    val deepSeekCandidateLimit: Int = DEFAULT_DEEPSEEK_CANDIDATE_LIMIT
+    val deepSeekCandidateLimit: Int = DEFAULT_DEEPSEEK_CANDIDATE_LIMIT,
+    val offlineModeEnabled: Boolean = false,
+    val autoplayEnabled: Boolean = true,
+    val crossfadeDurationSec: Int = 0,
+    val lyricAlignmentLeft: Boolean = false,
+    val searchHistory: List<String> = emptyList()
 ) {
     val hasDeepSeekConfigured: Boolean get() = deepSeekApiKey.isNotBlank()
 
@@ -70,6 +75,11 @@ class ServerConfigStore(private val context: Context) {
         val DEEPSEEK_BASE_URL = stringPreferencesKey("deepseek_base_url")
         val DEEPSEEK_MODEL = stringPreferencesKey("deepseek_model")
         val DEEPSEEK_CANDIDATE_LIMIT = intPreferencesKey("deepseek_candidate_limit")
+        val OFFLINE_MODE_ENABLED = booleanPreferencesKey("offline_mode_enabled")
+        val AUTOPLAY_ENABLED = booleanPreferencesKey("autoplay_enabled")
+        val CROSSFADE_DURATION_SEC = intPreferencesKey("crossfade_duration_sec")
+        val LYRIC_ALIGNMENT_LEFT = booleanPreferencesKey("lyric_alignment_left")
+        val SEARCH_HISTORY_JSON = stringPreferencesKey("search_history_json")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.heliumDataStore.data.map { prefs ->
@@ -83,6 +93,9 @@ class ServerConfigStore(private val context: Context) {
         val replayGainMode = prefs[Keys.REPLAY_GAIN_MODE]?.let {
             runCatching { ReplayGainMode.valueOf(it) }.getOrNull()
         } ?: ReplayGainMode.TRACK
+        val searchHistory = prefs[Keys.SEARCH_HISTORY_JSON]?.let { raw ->
+            runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+        }.orEmpty()
 
         AppPreferences(
             servers = servers,
@@ -100,7 +113,12 @@ class ServerConfigStore(private val context: Context) {
             deepSeekModel = prefs[Keys.DEEPSEEK_MODEL]
                 ?.takeIf { it.isNotBlank() } ?: AppPreferences.DEFAULT_DEEPSEEK_MODEL,
             deepSeekCandidateLimit = (prefs[Keys.DEEPSEEK_CANDIDATE_LIMIT]
-                ?: AppPreferences.DEFAULT_DEEPSEEK_CANDIDATE_LIMIT).coerceIn(150, 500)
+                ?: AppPreferences.DEFAULT_DEEPSEEK_CANDIDATE_LIMIT).coerceIn(150, 500),
+            offlineModeEnabled = prefs[Keys.OFFLINE_MODE_ENABLED] ?: false,
+            autoplayEnabled = prefs[Keys.AUTOPLAY_ENABLED] ?: true,
+            crossfadeDurationSec = (prefs[Keys.CROSSFADE_DURATION_SEC] ?: 0).coerceIn(0, 8),
+            lyricAlignmentLeft = prefs[Keys.LYRIC_ALIGNMENT_LEFT] ?: false,
+            searchHistory = searchHistory
         )
     }
 
@@ -153,6 +171,49 @@ class ServerConfigStore(private val context: Context) {
 
     suspend fun setStreamCacheLimitMb(limitMb: Int) {
         context.heliumDataStore.edit { it[Keys.STREAM_CACHE_LIMIT_MB] = limitMb }
+    }
+
+    suspend fun setOfflineModeEnabled(enabled: Boolean) {
+        context.heliumDataStore.edit { it[Keys.OFFLINE_MODE_ENABLED] = enabled }
+    }
+
+    suspend fun setAutoplayEnabled(enabled: Boolean) {
+        context.heliumDataStore.edit { it[Keys.AUTOPLAY_ENABLED] = enabled }
+    }
+
+    suspend fun setCrossfadeDurationSec(seconds: Int) {
+        context.heliumDataStore.edit { it[Keys.CROSSFADE_DURATION_SEC] = seconds.coerceIn(0, 8) }
+    }
+
+    suspend fun setLyricAlignmentLeft(leftAligned: Boolean) {
+        context.heliumDataStore.edit { it[Keys.LYRIC_ALIGNMENT_LEFT] = leftAligned }
+    }
+
+    suspend fun recordSearchQuery(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) return
+        context.heliumDataStore.edit { prefs ->
+            val current = prefs[Keys.SEARCH_HISTORY_JSON]?.let { raw ->
+                runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+            }.orEmpty()
+            val updated = (listOf(trimmed) + current.filterNot { it.equals(trimmed, ignoreCase = true) }).take(12)
+            prefs[Keys.SEARCH_HISTORY_JSON] = json.encodeToString(updated)
+        }
+    }
+
+    suspend fun removeSearchQuery(query: String) {
+        context.heliumDataStore.edit { prefs ->
+            val current = prefs[Keys.SEARCH_HISTORY_JSON]?.let { raw ->
+                runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+            }.orEmpty()
+            prefs[Keys.SEARCH_HISTORY_JSON] = json.encodeToString(current.filterNot { it == query })
+        }
+    }
+
+    suspend fun clearSearchHistory() {
+        context.heliumDataStore.edit { prefs ->
+            prefs[Keys.SEARCH_HISTORY_JSON] = "[]"
+        }
     }
 
     suspend fun updateDeepSeekConfig(

@@ -137,6 +137,28 @@ data class PlayHistoryEntity(
     val listenedMs: Long
 )
 
+@Entity(tableName = "lyric_translations")
+data class LyricTranslationEntity(
+    @PrimaryKey val trackId: String,
+    val translatedLinesJson: String,
+    val updatedAtMs: Long
+)
+
+@Entity(tableName = "track_resumes")
+data class TrackResumeEntity(
+    @PrimaryKey val trackId: String,
+    val positionMs: Long,
+    val durationMs: Long,
+    val updatedAtMs: Long
+)
+
+@Entity(tableName = "track_mood_tags")
+data class TrackMoodTagEntity(
+    @PrimaryKey val trackId: String,
+    val moodTagsCsv: String,
+    val updatedAtMs: Long
+)
+
 @Dao
 interface LibraryCacheDao {
     @Query("SELECT * FROM cached_tracks WHERE sourceId IN (:sourceIds) ORDER BY cachedAt DESC")
@@ -216,6 +238,36 @@ interface LibraryCacheDao {
 
     @Query("SELECT * FROM play_history WHERE playedAtMs >= :sinceMs ORDER BY playedAtMs DESC")
     suspend fun getPlayHistorySince(sinceMs: Long): List<PlayHistoryEntity>
+
+    // AI bilingual lyric translation cache
+    @Query("SELECT * FROM lyric_translations WHERE trackId = :trackId")
+    suspend fun getLyricTranslation(trackId: String): LyricTranslationEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertLyricTranslation(entity: LyricTranslationEntity)
+
+    // Long-audio resume positions
+    @Query("SELECT * FROM track_resumes WHERE trackId = :trackId")
+    suspend fun getTrackResume(trackId: String): TrackResumeEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTrackResume(entity: TrackResumeEntity)
+
+    @Query("DELETE FROM track_resumes WHERE trackId = :trackId")
+    suspend fun deleteTrackResume(trackId: String)
+
+    // Local AI mood / scene tags
+    @Query("SELECT * FROM track_mood_tags")
+    fun observeAllMoodTags(): Flow<List<TrackMoodTagEntity>>
+
+    @Query("SELECT * FROM track_mood_tags")
+    suspend fun getAllMoodTags(): List<TrackMoodTagEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMoodTags(items: List<TrackMoodTagEntity>)
+
+    @Query("DELETE FROM track_mood_tags")
+    suspend fun clearAllMoodTags()
 }
 
 @Database(
@@ -226,9 +278,12 @@ interface LibraryCacheDao {
         CachedPlaylistEntity::class,
         LocalFavoriteEntity::class,
         OfflineTrackEntity::class,
-        PlayHistoryEntity::class
+        PlayHistoryEntity::class,
+        LyricTranslationEntity::class,
+        TrackResumeEntity::class,
+        TrackMoodTagEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class HeliumDatabase : RoomDatabase() {
@@ -262,13 +317,46 @@ abstract class HeliumDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS lyric_translations (
+                        trackId TEXT PRIMARY KEY NOT NULL,
+                        translatedLinesJson TEXT NOT NULL,
+                        updatedAtMs INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS track_resumes (
+                        trackId TEXT PRIMARY KEY NOT NULL,
+                        positionMs INTEGER NOT NULL,
+                        durationMs INTEGER NOT NULL,
+                        updatedAtMs INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS track_mood_tags (
+                        trackId TEXT PRIMARY KEY NOT NULL,
+                        moodTagsCsv TEXT NOT NULL,
+                        updatedAtMs INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun create(context: Context): HeliumDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 HeliumDatabase::class.java,
                 "helium_music.db"
             )
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .build()
         }

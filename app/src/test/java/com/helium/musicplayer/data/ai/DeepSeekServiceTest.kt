@@ -199,4 +199,121 @@ class DeepSeekServiceTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun translateLyricsAndTagMoodsAndRefinePlaylist_workWithMockServer() = runBlocking {
+        val server = MockWebServer()
+        // 1. Lyric translation response
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "choices": [{
+                        "message": {
+                          "role": "assistant",
+                          "content": "{\"lines\":[{\"i\":0,\"zh\":\"你好，世界\"},{\"i\":1,\"zh\":\"夜色温柔\"},{\"i\":99,\"zh\":\"越界应丢弃\"}]}"
+                        }
+                      }]
+                    }
+                    """.trimIndent()
+                )
+        )
+        // 2. Mood tagging response (including invalid tag to verify whitelist filtering)
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "choices": [{
+                        "message": {
+                          "role": "assistant",
+                          "content": "{\"items\":[{\"idx\":1,\"tags\":[\"深夜\",\"治愈\",\"非法标签\"]},{\"idx\":2,\"tags\":[\"通勤\"]}]}"
+                        }
+                      }]
+                    }
+                    """.trimIndent()
+                )
+        )
+        // 3. Playlist refinement response
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "choices": [{
+                        "message": {
+                          "role": "assistant",
+                          "content": "{\"title\":\"更安静的深夜\",\"description\":\"已换掉快歌\",\"moodTag\":\"深夜\",\"picks\":[{\"idx\":2,\"reason\":\"更舒缓耐听\"}]}"
+                        }
+                      }]
+                    }
+                    """.trimIndent()
+                )
+        )
+        server.start()
+        try {
+            val service = DeepSeekService(OkHttpClient())
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val lyricLines = listOf(
+                com.helium.musicplayer.core.model.LyricLine(0L, "Hello world"),
+                com.helium.musicplayer.core.model.LyricLine(4000L, "The night is gentle")
+            )
+
+            val transRes = service.translateSyncedLyrics(
+                apiKey = "sk-test-key",
+                baseUrl = baseUrl,
+                model = "deepseek-chat",
+                title = "Night",
+                artist = "Artist",
+                lines = lyricLines
+            )
+            assertTrue(transRes.isSuccess)
+            val transMap = transRes.getOrThrow()
+            assertEquals(mapOf(0 to "你好，世界", 1 to "夜色温柔"), transMap)
+            val encoded = service.encodeTranslationsMap(transMap)
+            assertEquals(transMap, service.decodeTranslationsMap(encoded))
+
+            val tracks = listOf(makeTrack(1), makeTrack(2))
+            val moodRes = service.tagLibraryMoods(
+                apiKey = "sk-test-key",
+                baseUrl = baseUrl,
+                model = "deepseek-chat",
+                tracks = tracks
+            )
+            assertTrue(moodRes.isSuccess)
+            val moods = moodRes.getOrThrow()
+            assertEquals(listOf("深夜", "治愈"), moods["nav:s1"])
+            assertEquals(listOf("通勤"), moods["nav:s2"])
+
+            val currentPlaylist = AiGeneratedPlaylist(
+                title = "初始歌单",
+                description = "描述",
+                moodTag = "深夜",
+                picks = listOf(AiTrackPick(tracks[0], "原选曲")),
+                candidatePoolSize = 2
+            )
+            val refineRes = service.refinePlaylist(
+                apiKey = "sk-test-key",
+                baseUrl = baseUrl,
+                model = "deepseek-chat",
+                currentPlaylist = currentPlaylist,
+                refinementInstruction = "再安静一点",
+                tracks = tracks,
+                starredTracks = emptyList(),
+                history = emptyList(),
+                candidateLimit = 300
+            )
+            assertTrue(refineRes.isSuccess)
+            val refined = refineRes.getOrThrow()
+            assertEquals("更安静的深夜", refined.title)
+            assertEquals(1, refined.picks.size)
+            assertEquals("nav:s2", refined.picks[0].track.id)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

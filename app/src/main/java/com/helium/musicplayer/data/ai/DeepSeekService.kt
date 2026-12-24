@@ -1,11 +1,13 @@
 package com.helium.musicplayer.data.ai
 
+import com.helium.musicplayer.core.model.LyricLine
 import com.helium.musicplayer.core.model.Track
 import com.helium.musicplayer.data.ListeningStatsSummary
 import com.helium.musicplayer.data.db.PlayHistoryEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -103,6 +105,28 @@ class DeepSeekService(baseHttpClient: OkHttpClient) {
     private data class InsightPayloadDto(
         val personaTag: String = "音乐漫游者",
         val summary: String = ""
+    )
+
+    @Serializable
+    private data class LyricTranslationItemDto(
+        val i: Int,
+        val zh: String = ""
+    )
+
+    @Serializable
+    private data class LyricTranslationPayloadDto(
+        val lines: List<LyricTranslationItemDto> = emptyList()
+    )
+
+    @Serializable
+    private data class MoodTagItemDto(
+        val idx: Int,
+        val tags: List<String> = emptyList()
+    )
+
+    @Serializable
+    private data class MoodTagPayloadDto(
+        val items: List<MoodTagItemDto> = emptyList()
     )
 
     suspend fun testConnection(
@@ -260,6 +284,219 @@ class DeepSeekService(baseHttpClient: OkHttpClient) {
         }
     }
 
+    suspend fun refinePlaylist(
+        apiKey: String,
+        baseUrl: String,
+        model: String,
+        currentPlaylist: AiGeneratedPlaylist,
+        refinementInstruction: String,
+        tracks: List<Track>,
+        starredTracks: List<Track>,
+        history: List<PlayHistoryEntity>,
+        candidateLimit: Int = 450
+    ): Result<AiGeneratedPlaylist> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanKey = apiKey.trim()
+            require(cleanKey.isNotBlank()) { "请先配置 DeepSeek API Key" }
+            val instruction = refinementInstruction.trim()
+            require(instruction.isNotBlank()) { "请输入微调需求" }
+
+            val basePool = buildCandidatePool(
+                tracks = tracks,
+                starredTracks = starredTracks,
+                history = history,
+                maxCandidates = candidateLimit.coerceIn(100, 500)
+            )
+            // Always ensure currently picked tracks are present at the front of the pool
+            val merged = LinkedHashMap<String, Track>()
+            currentPlaylist.picks.forEach { merged[it.track.id] = it.track }
+            basePool.forEach { merged.putIfAbsent(it.id, it) }
+            val candidates = merged.values.take(candidateLimit.coerceIn(100, 500))
+            val indexById = candidates.mapIndexed { idx, t -> t.id to (idx + 1) }.toMap()
+
+            val currentSummary = currentPlaylist.picks.mapNotNull { pick ->
+                val idx = indexById[pick.track.id] ?: return@mapNotNull null
+                "[$idx] ${pick.track.title} - ${pick.track.artist}"
+            }.joinToString("\n")
+
+            val targetCount = currentPlaylist.picks.size.coerceIn(1, minOf(45, candidates.size))
+            val catalogLines = formatCandidateCatalog(candidates, history)
+
+            val systemPrompt = """
+                你是私人音乐策展人。用户对刚刚生成的歌单提出了【增量微调意见】。
+                请保留符合用户要求的原曲目，替换掉不符合微调要求的曲目，严格从【曲库候选列表】中输出调整后的 $targetCount 首歌曲。
+                规则：只能使用候选列表里存在的编号 idx（1..${candidates.size}），不重复，严格输出 JSON：
+                {
+                  "title": "微调后的简短中文标题（不超过14字）",
+                  "description": "1~2句贴合微调后的简介",
+                  "moodTag": "2~4字氛围标签",
+                  "picks": [ { "idx": 1, "reason": "一句话推荐理由（不超过24字）" } ]
+                }
+            """.trimIndent()
+
+            val userPrompt = buildString {
+                appendLine("【当前歌单：${currentPlaylist.title}】")
+                appendLine(currentSummary)
+                appendLine()
+                appendLine("【用户的微调指令】")
+                appendLine(instruction)
+                appendLine()
+                appendLine("【完整曲库候选列表（共 ${candidates.size} 首）】")
+                append(catalogLines)
+            }
+
+            val raw = sendChatCompletion(
+                apiKey = cleanKey,
+                baseUrl = baseUrl,
+                model = model.trim().ifBlank { "deepseek-chat" },
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                maxTokens = 2600,
+                requireJson = true
+            )
+            parsePlaylistResponse(
+                rawJson = raw,
+                candidates = candidates,
+                scenePrompt = instruction
+            )
+        }
+    }
+
+    suspend fun translateSyncedLyrics(
+        apiKey: String,
+        baseUrl: String,
+        model: String,
+        title: String,
+        artist: String,
+        lines: List<LyricLine>
+    ): Result<Map<Int, String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanKey = apiKey.trim()
+            require(cleanKey.isNotBlank()) { "请先在设置中填写 DeepSeek API Key 才能使用 AI 翻译歌词" }
+            require(lines.isNotEmpty()) { "当前歌曲暂无同步歌词" }
+
+            // Collect non-empty lines to translate (cap at 180 lines per song to stay fast & cheap)
+            val indexedLines = lines.mapIndexedNotNull { idx, line ->
+                val text = line.text.trim()
+                if (text.isBlank()) null else idx to text
+            }.take(180)
+            require(indexedLines.isNotEmpty()) { "暂无可翻译的歌词行" }
+
+            val systemPrompt = """
+                你是专业歌词翻译，擅长将外语歌词（英/日/韩/法等）翻译为自然、有诗意且贴合歌意的简体中文。
+                规则：
+                1. 逐行对应输入编号 i 翻译，保持简短优雅，适合与原文双语对照显示。
+                2. 如果某一行本身已经是中文、纯拟声词或人名标记，zh 留空字符串 "" 即可。
+                3. 严格输出 JSON：
+                   { "lines": [ { "i": 0, "zh": "中文翻译" } ] }
+            """.trimIndent()
+
+            val userPrompt = buildString {
+                appendLine("歌曲：$title - $artist")
+                appendLine("请翻译以下歌词：")
+                indexedLines.forEach { (i, text) ->
+                    append(i)
+                    append(": ")
+                    appendLine(text)
+                }
+            }
+
+            val raw = sendChatCompletion(
+                apiKey = cleanKey,
+                baseUrl = baseUrl,
+                model = model.trim().ifBlank { "deepseek-chat" },
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                maxTokens = 3200,
+                requireJson = true
+            )
+            val cleaned = extractJsonObject(raw)
+            val dto = json.decodeFromString(LyricTranslationPayloadDto.serializer(), cleaned)
+            val map = dto.lines
+                .filter { it.i in lines.indices && it.zh.isNotBlank() }
+                .associate { it.i to it.zh.trim() }
+            require(map.isNotEmpty()) { "歌词无需翻译或未返回有效译文" }
+            map
+        }
+    }
+
+    suspend fun tagLibraryMoods(
+        apiKey: String,
+        baseUrl: String,
+        model: String,
+        tracks: List<Track>
+    ): Result<Map<String, List<String>>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanKey = apiKey.trim()
+            require(cleanKey.isNotBlank()) { "请先在设置中填写 DeepSeek API Key" }
+            val batch = tracks.take(120)
+            require(batch.isNotEmpty()) { "没有待打标的曲目" }
+
+            val allowedSet = CANONICAL_MOOD_TAGS.toSet()
+            val systemPrompt = """
+                你是音乐情绪与场景分类专家。请为下方曲目列表中的每首歌分配 1~2 个最贴切的标签。
+                你只能从以下固定标签集合中选择：${CANONICAL_MOOD_TAGS.joinToString("、")}。
+                严格输出 JSON：
+                { "items": [ { "idx": 1, "tags": ["深夜", "治愈"] } ] }
+            """.trimIndent()
+
+            val userPrompt = buildString {
+                appendLine("请为以下 ${batch.size} 首歌曲打标：")
+                batch.forEachIndexed { i, t ->
+                    append('[')
+                    append(i + 1)
+                    append("] ")
+                    append(t.title.take(36))
+                    append(" - ")
+                    append(t.artist.take(24))
+                    if (!t.genre.isNullOrBlank()) {
+                        append(" | ")
+                        append(t.genre.take(16))
+                    }
+                    if (t.year != null && t.year > 1900) {
+                        append(" | ")
+                        append(t.year)
+                    }
+                    append('\n')
+                }
+            }
+
+            val raw = sendChatCompletion(
+                apiKey = cleanKey,
+                baseUrl = baseUrl,
+                model = model.trim().ifBlank { "deepseek-chat" },
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                maxTokens = 2400,
+                requireJson = true
+            )
+            val cleaned = extractJsonObject(raw)
+            val dto = json.decodeFromString(MoodTagPayloadDto.serializer(), cleaned)
+            val result = LinkedHashMap<String, List<String>>()
+            dto.items.forEach { item ->
+                val track = batch.getOrNull(item.idx - 1) ?: return@forEach
+                val valid = item.tags.map { it.trim() }.filter { it in allowedSet }.distinct().take(2)
+                if (valid.isNotEmpty()) {
+                    result[track.id] = valid
+                }
+            }
+            require(result.isNotEmpty()) { "AI 未返回有效情绪标签，请重试" }
+            result
+        }
+    }
+
+    fun encodeTranslationsMap(map: Map<Int, String>): String {
+        return json.encodeToString(map.mapKeys { it.key.toString() })
+    }
+
+    fun decodeTranslationsMap(raw: String): Map<Int, String> {
+        return runCatching {
+            json.decodeFromString<Map<String, String>>(raw)
+                .mapNotNull { (k, v) -> k.toIntOrNull()?.let { it to v } }
+                .toMap()
+        }.getOrDefault(emptyMap())
+    }
+
     internal fun parsePlaylistResponse(
         rawJson: String,
         candidates: List<Track>,
@@ -344,6 +581,7 @@ class DeepSeekService(baseHttpClient: OkHttpClient) {
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        val CANONICAL_MOOD_TAGS = listOf("深夜", "通勤", "治愈", "专注", "复古", "器乐", "高燃")
 
         fun resolveChatCompletionsUrl(baseUrl: String): String {
             val trimmed = baseUrl.trim().trimEnd('/').ifBlank { "https://api.deepseek.com" }

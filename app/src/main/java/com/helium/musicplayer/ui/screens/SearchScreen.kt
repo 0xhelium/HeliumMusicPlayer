@@ -1,30 +1,41 @@
 package com.helium.musicplayer.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.helium.musicplayer.core.model.Album
 import com.helium.musicplayer.core.model.Artist
 import com.helium.musicplayer.core.model.Track
@@ -40,14 +51,17 @@ import com.moriafly.salt.ui.Text
 import com.moriafly.salt.ui.TitleBar
 import com.moriafly.salt.ui.UnstableSaltUiApi
 
-@OptIn(UnstableSaltUiApi::class)
+@OptIn(UnstableSaltUiApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun SearchScreen(
     state: SearchUiState,
+    searchHistory: List<String> = emptyList(),
     currentTrackId: String?,
     activeDownloads: Map<String, Float>,
     onBack: () -> Unit = {},
     onQueryChange: (String) -> Unit,
+    onRemoveHistory: (String) -> Unit = {},
+    onClearHistory: () -> Unit = {},
     onPlayTracks: (List<Track>, Int) -> Unit,
     onPlayNext: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
@@ -75,7 +89,7 @@ fun SearchScreen(
             ItemEdit(
                 text = state.query,
                 onChange = onQueryChange,
-                hint = "搜索本地、Navidrome、Jellyfin、WebDAV 中的音乐",
+                hint = "搜索歌名/歌手/专辑，支持拼音首字母（如 zjl）",
                 actionContent = if (state.query.isNotEmpty()) {
                     {
                         IconButton(onClick = { onQueryChange("") }) {
@@ -98,12 +112,86 @@ fun SearchScreen(
             }
 
             state.query.isBlank() -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "输入关键词，同时检索本地与全部远程音乐源",
-                        color = SaltTheme.colors.subText,
-                        style = SaltTheme.textStyles.sub
-                    )
+                if (searchHistory.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "最近搜索",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp
+                            )
+                            Text(
+                                text = "清空",
+                                color = SaltTheme.colors.subText,
+                                fontSize = 12.sp,
+                                modifier = Modifier
+                                    .clickable(onClick = onClearHistory)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        val chipShape = RoundedCornerShape(6.dp)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            searchHistory.forEach { keyword ->
+                                Row(
+                                    modifier = Modifier
+                                        .clip(chipShape)
+                                        .background(SaltTheme.colors.subBackground)
+                                        .border(Dp.Hairline, SaltTheme.colors.stroke, chipShape)
+                                        .clickable { onQueryChange(keyword) }
+                                        .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.History,
+                                        contentDescription = null,
+                                        tint = SaltTheme.colors.subText,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = keyword,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "删除记录",
+                                        tint = SaltTheme.colors.subText,
+                                        modifier = Modifier
+                                            .size(15.dp)
+                                            .clickable { onRemoveHistory(keyword) }
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "提示：本地与已加载曲库均支持中文拼音首字母瞬间检索（例如输入 zjl 搜周杰伦）",
+                            color = SaltTheme.colors.subText,
+                            style = SaltTheme.textStyles.sub
+                        )
+                    }
+                } else {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "输入关键词或拼音首字母（如 zjl），检索本地与全部远程音乐源",
+                            color = SaltTheme.colors.subText,
+                            style = SaltTheme.textStyles.sub
+                        )
+                    }
                 }
             }
 

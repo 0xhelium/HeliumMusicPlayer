@@ -40,6 +40,9 @@ class PlaybackController(
     private val libraryRepository: LibraryRepository,
     private val configStore: ServerConfigStore,
     val equalizerController: EqualizerController,
+    private val audioCacheManager: AudioCacheManager? = null,
+    private val httpClient: okhttp3.OkHttpClient? = null,
+    private val deepSeekService: com.helium.musicplayer.data.ai.DeepSeekService? = null,
     private val cacheDao: com.helium.musicplayer.data.db.LibraryCacheDao? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -51,12 +54,17 @@ class PlaybackController(
     private var connectJob: Job? = null
     private var progressJob: Job? = null
     private var lyricsJob: Job? = null
+    private var translateJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var persistJob: Job? = null
+    private var fadeJob: Job? = null
+    private var autoplayJob: Job? = null
 
     private var scrobbledTrackId: String? = null
     private var recordedHistoryTrackId: String? = null
     private var loadedLyricsTrackId: String? = null
+    private var prefetchedForTrackId: String? = null
+    private var autoplayTriggeredForTrackId: String? = null
     private var lastWidgetTrackId: String? = null
     private var lastWidgetPlaying: Boolean? = null
     private val lyricsCache = object : LinkedHashMap<String, com.helium.musicplayer.core.model.Lyrics?>(64, 0.75f, true) {
@@ -65,11 +73,20 @@ class PlaybackController(
         }
     }
     private var activeQueue: List<Track> = emptyList()
+    private var libraryCatalogSnapshot: List<Track> = emptyList()
     private var replayGainMode: ReplayGainMode = ReplayGainMode.TRACK
+    private var baseLinearVolume: Float = 1f
+    private var crossfadeDurationSec: Int = 0
+    private var autoplayEnabled: Boolean = true
+    private var offlineModeEnabled: Boolean = false
     private var bluetoothLyricsEnabled: Boolean = false
     private var lastPushedBtLyric: String? = null
     private var stopAfterCurrentTrack: Boolean = false
     private var restoredOnce: Boolean = false
+
+    fun updateCatalogSnapshot(tracks: List<Track>) {
+        libraryCatalogSnapshot = tracks
+    }
 
     private val playerListener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
@@ -87,7 +104,15 @@ class PlaybackController(
                 loadedLyricsTrackId = null
                 scrobbledTrackId = null
                 lastPushedBtLyric = null
-                _state.update { it.copy(lyrics = null, isLoadingLyrics = false, lyricOffsetMs = 0L) }
+                _state.update {
+                    it.copy(
+                        lyrics = null,
+                        isLoadingLyrics = false,
+                        isTranslatingLyrics = false,
+                        hasAiTranslation = false,
+                        lyricOffsetMs = 0L
+                    )
+                }
                 schedulePersistSnapshot()
                 return
             }
@@ -99,11 +124,17 @@ class PlaybackController(
 
             scrobbledTrackId = null
             recordedHistoryTrackId = null
+            prefetchedForTrackId = null
             lastPushedBtLyric = null
-            _state.update { it.copy(lyricOffsetMs = 0L) }
+            _state.update { it.copy(lyricOffsetMs = 0L, isTranslatingLyrics = false) }
             applyReplayGain(current)
+            if (crossfadeDurationSec > 0 && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                rampVolume(from = 0.12f, to = baseLinearVolume, durationMs = (crossfadeDurationSec * 550L).coerceIn(600L, 2500L))
+            }
+            maybeRestoreLongTrackResume(current)
             loadLyricsFor(current)
-            if (current.sourceType == SourceType.NAVIDROME) {
+            maybeTriggerAutoplayIfNeeded(current)
+            if (!offlineModeEnabled && current.sourceType == SourceType.NAVIDROME) {
                 scope.launch(Dispatchers.IO) {
                     libraryRepository.scrobble(current, submission = false)
                 }
@@ -133,6 +164,10 @@ class PlaybackController(
                 val prevBt = bluetoothLyricsEnabled
                 replayGainMode = prefs.replayGainMode
                 bluetoothLyricsEnabled = prefs.bluetoothLyricsEnabled
+                crossfadeDurationSec = prefs.crossfadeDurationSec
+                autoplayEnabled = prefs.autoplayEnabled
+                offlineModeEnabled = prefs.offlineModeEnabled
+                _state.update { it.copy(autoplayEnabled = prefs.autoplayEnabled) }
                 applyReplayGain(_state.value.currentTrack)
                 if (prevBt && !bluetoothLyricsEnabled) {
                     restoreCurrentTrackMetadataTitle()
@@ -192,23 +227,31 @@ class PlaybackController(
 
         scope.launch {
             val mc = ensureController() ?: return@launch
-            mc.setMediaItems(tracks.map { it.toMediaItem() }, safeIndex, 0L)
+            val savedResumeMs = resolveResumePositionMs(targetTrack)
+            mc.setMediaItems(tracks.map { it.toMediaItem() }, safeIndex, savedResumeMs)
             mc.prepare()
-            mc.play()
-            scrobbledTrackId = null
-            lastPushedBtLyric = null
             applyReplayGain(targetTrack)
+            mc.volume = 0.05f
+            mc.play()
+            rampVolume(from = 0.05f, to = baseLinearVolume, durationMs = 180L)
+            scrobbledTrackId = null
+            prefetchedForTrackId = null
+            autoplayTriggeredForTrackId = null
+            lastPushedBtLyric = null
             _state.update {
                 it.copy(
                     currentTrack = targetTrack,
                     queue = tracks,
                     currentIndex = safeIndex,
                     lyricOffsetMs = 0L,
+                    isTranslatingLyrics = false,
+                    lastSkipDirection = 1,
                     errorMessage = null
                 )
             }
             loadLyricsFor(targetTrack)
-            if (targetTrack.sourceType == SourceType.NAVIDROME) {
+            maybeTriggerAutoplayIfNeeded(targetTrack)
+            if (!offlineModeEnabled && targetTrack.sourceType == SourceType.NAVIDROME) {
                 launch(Dispatchers.IO) {
                     libraryRepository.scrobble(targetTrack, submission = false)
                 }
@@ -218,30 +261,40 @@ class PlaybackController(
     }
 
     fun playNext(track: Track) {
+        playNextBatch(listOf(track))
+    }
+
+    fun playNextBatch(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
         if (activeQueue.isEmpty()) {
-            playQueue(listOf(track), 0)
+            playQueue(tracks, 0)
             return
         }
         scope.launch {
             val mc = ensureController() ?: return@launch
             val insertIndex = (mc.currentMediaItemIndex + 1).coerceIn(0, activeQueue.size)
-            val updated = activeQueue.toMutableList().apply { add(insertIndex, track) }
+            val updated = activeQueue.toMutableList().apply { addAll(insertIndex, tracks) }
             activeQueue = updated
-            mc.addMediaItem(insertIndex, track.toMediaItem())
+            mc.addMediaItems(insertIndex, tracks.map { it.toMediaItem() })
             syncFromPlayer(mc)
             schedulePersistSnapshot()
         }
     }
 
     fun addToQueue(track: Track) {
+        addTracksToQueue(listOf(track))
+    }
+
+    fun addTracksToQueue(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
         if (activeQueue.isEmpty()) {
-            playQueue(listOf(track), 0)
+            playQueue(tracks, 0)
             return
         }
         scope.launch {
             val mc = ensureController() ?: return@launch
-            activeQueue = activeQueue + track
-            mc.addMediaItem(track.toMediaItem())
+            activeQueue = activeQueue + tracks
+            mc.addMediaItems(tracks.map { it.toMediaItem() })
             syncFromPlayer(mc)
             schedulePersistSnapshot()
         }
@@ -280,6 +333,8 @@ class PlaybackController(
     fun skipToQueueIndex(index: Int) {
         val mc = controller ?: return
         if (index in 0 until mc.mediaItemCount) {
+            val dir = if (index >= mc.currentMediaItemIndex) 1 else -1
+            _state.update { it.copy(lastSkipDirection = dir) }
             mc.seekTo(index, 0L)
             mc.play()
         }
@@ -287,18 +342,31 @@ class PlaybackController(
 
     fun togglePlayPause() {
         val mc = controller ?: return
+        fadeJob?.cancel()
         if (mc.isPlaying) {
-            mc.pause()
+            fadeJob = scope.launch {
+                val startVol = mc.volume.coerceAtLeast(0.05f)
+                val steps = 6
+                for (i in 1..steps) {
+                    mc.volume = startVol * (1f - i / steps.toFloat())
+                    delay(28L)
+                }
+                mc.pause()
+                mc.volume = baseLinearVolume
+            }
         } else {
             if (mc.playbackState == Player.STATE_IDLE && mc.mediaItemCount > 0) {
                 mc.prepare()
             }
+            mc.volume = 0.05f
             mc.play()
+            rampVolume(from = 0.05f, to = baseLinearVolume, durationMs = 190L)
         }
     }
 
     fun skipNext() {
         val mc = controller ?: return
+        _state.update { it.copy(lastSkipDirection = 1) }
         if (mc.hasNextMediaItem()) {
             mc.seekToNextMediaItem()
         } else if (mc.mediaItemCount > 0) {
@@ -308,6 +376,7 @@ class PlaybackController(
 
     fun skipPrevious() {
         val mc = controller ?: return
+        _state.update { it.copy(lastSkipDirection = -1) }
         if (mc.currentPosition > 3500L) {
             mc.seekTo(0L)
         } else if (mc.hasPreviousMediaItem()) {
@@ -433,7 +502,10 @@ class PlaybackController(
     fun release() {
         progressJob?.cancel()
         lyricsJob?.cancel()
+        translateJob?.cancel()
         sleepTimerJob?.cancel()
+        fadeJob?.cancel()
+        autoplayJob?.cancel()
         controller?.removeListener(playerListener)
         controller?.release()
         controller = null
@@ -448,8 +520,26 @@ class PlaybackController(
 
     private fun applyReplayGain(track: Track?) {
         val result = ReplayGainCalculator.computeVolume(track, replayGainMode)
-        controller?.volume = result.linearVolume
+        baseLinearVolume = result.linearVolume
+        if (fadeJob?.isActive != true) {
+            controller?.volume = baseLinearVolume
+        }
         _state.update { it.copy(activeReplayGainDb = result.appliedGainDb) }
+    }
+
+    private fun rampVolume(from: Float, to: Float, durationMs: Long) {
+        val mc = controller ?: return
+        fadeJob?.cancel()
+        fadeJob = scope.launch {
+            val steps = (durationMs / 25L).toInt().coerceIn(4, 60)
+            val stepDelay = (durationMs / steps).coerceAtLeast(16L)
+            for (i in 0..steps) {
+                val frac = i / steps.toFloat()
+                mc.volume = (from + (to - from) * frac).coerceIn(0f, 1f)
+                delay(stepDelay)
+            }
+            mc.volume = to.coerceIn(0f, 1f)
+        }
     }
 
     private fun startProgressLoop() {
@@ -471,12 +561,200 @@ class PlaybackController(
                     }
                     maybeSubmitScrobble(pos, dur)
                     maybePushBluetoothLyric(pos)
+                    maybePrefetchUpcoming(mc, pos, dur)
+                    maybeApplyCrossfadeOut(mc, pos, dur)
                     tick++
                     if (tick % 40 == 0 && mc.isPlaying) {
                         schedulePersistSnapshot()
+                        maybePersistLongTrackResume(pos, dur)
                     }
                 }
                 delay(250L)
+            }
+        }
+    }
+
+    private fun maybePrefetchUpcoming(mc: MediaController, positionMs: Long, durationMs: Long) {
+        if (offlineModeEnabled) return
+        val cacheMgr = audioCacheManager ?: return
+        val client = httpClient ?: return
+        val current = _state.value.currentTrack ?: return
+        if (durationMs < 15_000L) return
+        if (prefetchedForTrackId == current.id) return
+        val remaining = durationMs - positionMs
+        if (positionMs < (durationMs * 0.55).toLong() && remaining > 35_000L) return
+
+        prefetchedForTrackId = current.id
+        val idx = mc.currentMediaItemIndex
+        val upcoming = buildList {
+            activeQueue.getOrNull(idx + 1)?.let { add(it) }
+            activeQueue.getOrNull(idx + 2)?.let { add(it) }
+        }
+        if (upcoming.isEmpty()) return
+        scope.launch(Dispatchers.IO) {
+            upcoming.forEach { nextTrack ->
+                cacheMgr.prefetchTrack(nextTrack, client)
+            }
+        }
+    }
+
+    private fun maybeApplyCrossfadeOut(mc: MediaController, positionMs: Long, durationMs: Long) {
+        if (crossfadeDurationSec <= 0 || !mc.isPlaying || durationMs <= 12_000L) return
+        if (fadeJob?.isActive == true) return
+        if (!mc.hasNextMediaItem() && mc.repeatMode == Player.REPEAT_MODE_OFF) return
+        val fadeWindowMs = crossfadeDurationSec * 1000L
+        val remainingMs = durationMs - positionMs
+        if (remainingMs in 100L..fadeWindowMs) {
+            val fraction = (remainingMs.toFloat() / fadeWindowMs.toFloat()).coerceIn(0.08f, 1f)
+            mc.volume = (baseLinearVolume * fraction).coerceIn(0.05f, 1f)
+        } else if (remainingMs > fadeWindowMs + 1000L && kotlin.math.abs(mc.volume - baseLinearVolume) > 0.05f) {
+            mc.volume = baseLinearVolume
+        }
+    }
+
+    private suspend fun resolveResumePositionMs(track: Track): Long {
+        if (track.durationMs < LONG_AUDIO_THRESHOLD_MS) return 0L
+        val saved = cacheDao?.getTrackResume(track.id) ?: return 0L
+        return if (saved.positionMs > 15_000L && saved.positionMs < track.durationMs - 20_000L) {
+            saved.positionMs
+        } else {
+            0L
+        }
+    }
+
+    private fun maybeRestoreLongTrackResume(track: Track) {
+        if (track.durationMs < LONG_AUDIO_THRESHOLD_MS) return
+        scope.launch {
+            val resumeMs = resolveResumePositionMs(track)
+            if (resumeMs > 15_000L && _state.value.currentTrack?.id == track.id) {
+                controller?.seekTo(resumeMs)
+            }
+        }
+    }
+
+    private fun maybePersistLongTrackResume(positionMs: Long, durationMs: Long) {
+        val track = _state.value.currentTrack ?: return
+        if (durationMs < LONG_AUDIO_THRESHOLD_MS) return
+        val dao = cacheDao ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                if (durationMs - positionMs <= 15_000L) {
+                    dao.deleteTrackResume(track.id)
+                } else if (positionMs >= 15_000L) {
+                    dao.upsertTrackResume(
+                        com.helium.musicplayer.data.db.TrackResumeEntity(
+                            trackId = track.id,
+                            positionMs = positionMs,
+                            durationMs = durationMs,
+                            updatedAtMs = System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun maybeTriggerAutoplayIfNeeded(currentTrack: Track) {
+        if (!autoplayEnabled) return
+        val mc = controller ?: return
+        if (mc.repeatMode != Player.REPEAT_MODE_OFF) return
+        val idx = mc.currentMediaItemIndex
+        if (idx < activeQueue.lastIndex - 1) return
+        if (autoplayTriggeredForTrackId == currentTrack.id) return
+
+        autoplayTriggeredForTrackId = currentTrack.id
+        autoplayJob?.cancel()
+        autoplayJob = scope.launch {
+            _state.update { it.copy(isAppendingAutoplay = true) }
+            val existingIds = activeQueue.map { it.id }.toSet()
+            val similar = libraryRepository.getSimilarTracks(
+                seedTrack = currentTrack,
+                fallbackPool = libraryCatalogSnapshot,
+                excludeIds = existingIds,
+                count = 10,
+                offlineModeEnabled = offlineModeEnabled
+            )
+            _state.update { it.copy(isAppendingAutoplay = false) }
+            if (similar.isNotEmpty() && controller != null) {
+                activeQueue = activeQueue + similar
+                controller?.addMediaItems(similar.map { it.toMediaItem() })
+                controller?.let { syncFromPlayer(it) }
+                schedulePersistSnapshot()
+            }
+        }
+    }
+
+    fun translateCurrentLyrics(
+        apiKey: String,
+        baseUrl: String,
+        model: String,
+        onFeedback: (String) -> Unit = {}
+    ) {
+        val track = _state.value.currentTrack ?: return
+        val currentLyrics = _state.value.lyrics ?: return
+        if (!currentLyrics.isSynced) {
+            onFeedback("当前歌曲暂无可翻译的同步歌词")
+            return
+        }
+        val service = deepSeekService ?: return
+        if (_state.value.isTranslatingLyrics) return
+
+        translateJob?.cancel()
+        translateJob = scope.launch {
+            _state.update { it.copy(isTranslatingLyrics = true) }
+
+            // Check Room cache first for instant 0-cost hit
+            val cachedEntity = cacheDao?.getLyricTranslation(track.id)
+            val translationMap = if (cachedEntity != null) {
+                service.decodeTranslationsMap(cachedEntity.translatedLinesJson)
+            } else {
+                val res = service.translateSyncedLyrics(
+                    apiKey = apiKey,
+                    baseUrl = baseUrl,
+                    model = model,
+                    title = track.title,
+                    artist = track.artist,
+                    lines = currentLyrics.syncedLines
+                )
+                res.fold(
+                    onSuccess = { map ->
+                        cacheDao?.upsertLyricTranslation(
+                            com.helium.musicplayer.data.db.LyricTranslationEntity(
+                                trackId = track.id,
+                                translatedLinesJson = service.encodeTranslationsMap(map),
+                                updatedAtMs = System.currentTimeMillis()
+                            )
+                        )
+                        map
+                    },
+                    onFailure = { err ->
+                        _state.update { it.copy(isTranslatingLyrics = false) }
+                        onFeedback(err.message ?: "歌词翻译失败")
+                        return@launch
+                    }
+                )
+            }
+
+            if (translationMap.isNotEmpty()) {
+                val mergedLines = currentLyrics.syncedLines.mapIndexed { idx, line ->
+                    val zh = translationMap[idx]
+                    if (!zh.isNullOrBlank()) line.copy(secondaryText = zh) else line
+                }
+                val updatedLyrics = currentLyrics.copy(syncedLines = mergedLines)
+                lyricsCache[track.id] = updatedLyrics
+                if (_state.value.currentTrack?.id == track.id) {
+                    _state.update {
+                        it.copy(
+                            lyrics = updatedLyrics,
+                            isTranslatingLyrics = false,
+                            hasAiTranslation = true
+                        )
+                    }
+                }
+                onFeedback(if (cachedEntity != null) "已加载本地缓存双语译文" else "AI 双语歌词已翻译并缓存")
+            } else {
+                _state.update { it.copy(isTranslatingLyrics = false) }
+                onFeedback("歌词未检测到需要翻译的外语内容")
             }
         }
     }
@@ -554,7 +832,7 @@ class PlaybackController(
             }
         }
 
-        if (track.sourceType != SourceType.NAVIDROME) return
+        if (offlineModeEnabled || track.sourceType != SourceType.NAVIDROME) return
         if (scrobbledTrackId == track.id) return
         val thresholdMs = minOf(durationMs / 2L, 240_000L)
         if (positionMs >= thresholdMs && thresholdMs > 10_000L) {
@@ -629,16 +907,48 @@ class PlaybackController(
         loadedLyricsTrackId = track.id
         if (lyricsCache.containsKey(track.id)) {
             lyricsJob?.cancel()
-            _state.update { it.copy(lyrics = lyricsCache[track.id], isLoadingLyrics = false) }
+            val cached = lyricsCache[track.id]
+            _state.update {
+                it.copy(
+                    lyrics = cached,
+                    isLoadingLyrics = false,
+                    hasAiTranslation = cached?.syncedLines?.any { line -> !line.secondaryText.isNullOrBlank() } == true
+                )
+            }
             return
         }
         lyricsJob?.cancel()
         lyricsJob = scope.launch {
-            _state.update { it.copy(lyrics = null, isLoadingLyrics = true) }
-            val result = libraryRepository.getLyrics(track).getOrNull()
-            lyricsCache[track.id] = result
+            _state.update { it.copy(lyrics = null, isLoadingLyrics = true, hasAiTranslation = false) }
+            val rawResult = libraryRepository.getLyrics(track).getOrNull()
+            // Automatically merge any previously cached AI bilingual translation from Room (0 tokens, instant!)
+            var hasTranslation = rawResult?.syncedLines?.any { !it.secondaryText.isNullOrBlank() } == true
+            val finalLyrics = if (rawResult != null && rawResult.isSynced && !hasTranslation) {
+                val cachedTranslation = cacheDao?.getLyricTranslation(track.id)
+                val service = deepSeekService
+                if (cachedTranslation != null && service != null) {
+                    val map = service.decodeTranslationsMap(cachedTranslation.translatedLinesJson)
+                    if (map.isNotEmpty()) {
+                        hasTranslation = true
+                        rawResult.copy(
+                            syncedLines = rawResult.syncedLines.mapIndexed { idx, line ->
+                                val zh = map[idx]
+                                if (!zh.isNullOrBlank()) line.copy(secondaryText = zh) else line
+                            }
+                        )
+                    } else rawResult
+                } else rawResult
+            } else rawResult
+
+            lyricsCache[track.id] = finalLyrics
             if (_state.value.currentTrack?.id == track.id) {
-                _state.update { it.copy(lyrics = result, isLoadingLyrics = false) }
+                _state.update {
+                    it.copy(
+                        lyrics = finalLyrics,
+                        isLoadingLyrics = false,
+                        hasAiTranslation = hasTranslation
+                    )
+                }
             }
         }
     }
@@ -657,5 +967,9 @@ class PlaybackController(
             .setCustomCacheKey(id)
             .setMediaMetadata(metadataBuilder.build())
             .build()
+    }
+
+    companion object {
+        private const val LONG_AUDIO_THRESHOLD_MS = 15L * 60_000L // 15 minutes
     }
 }

@@ -8,11 +8,20 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,6 +49,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -48,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -62,6 +73,7 @@ import com.helium.musicplayer.ui.components.AddToPlaylistSheet
 import com.helium.musicplayer.ui.components.AiPlaylistSheet
 import com.helium.musicplayer.ui.components.AudioSpecsDialog
 import com.helium.musicplayer.ui.components.MiniPlayerBar
+import com.helium.musicplayer.ui.components.MonthlyReportSheet
 import com.helium.musicplayer.ui.components.formatFileSize
 import com.helium.musicplayer.ui.screens.AlbumDetailScreen
 import com.helium.musicplayer.ui.screens.ArtistDetailScreen
@@ -112,12 +124,17 @@ fun HeliumApp(viewModel: HeliumViewModel) {
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val aiPlaylistState by viewModel.aiPlaylistState.collectAsStateWithLifecycle()
     val aiInsightState by viewModel.aiInsightState.collectAsStateWithLifecycle()
+    val moodTagBuckets by viewModel.moodTagBuckets.collectAsStateWithLifecycle()
+    val taggedTrackCount by viewModel.taggedTrackCount.collectAsStateWithLifecycle()
+    val isTaggingMoods by viewModel.isTaggingMoods.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
 
     var currentTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
     var subRouteStack by remember { mutableStateOf<List<SubRoute>>(emptyList()) }
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
+    var nowPlayingDismissFraction by remember { mutableFloatStateOf(0f) }
     var showAiPlaylistSheet by remember { mutableStateOf(false) }
+    var showMonthlyReport by remember { mutableStateOf(false) }
     var specsDialogTrack by remember { mutableStateOf<Track?>(null) }
     var playlistPickerTrack by remember { mutableStateOf<Track?>(null) }
 
@@ -168,6 +185,12 @@ fun HeliumApp(viewModel: HeliumViewModel) {
         }
     }
 
+    LaunchedEffect(showNowPlaying) {
+        if (!showNowPlaying) {
+            nowPlayingDismissFraction = 0f
+        }
+    }
+
     fun pushRoute(route: SubRoute) {
         subRouteStack = subRouteStack + route
     }
@@ -186,6 +209,24 @@ fun HeliumApp(viewModel: HeliumViewModel) {
         }
     }
 
+    val targetBackdropScale = if (showNowPlaying) {
+        0.965f + (1f - 0.965f) * nowPlayingDismissFraction.coerceIn(0f, 1f)
+    } else {
+        1f
+    }
+    val backdropScale by animateFloatAsState(
+        targetValue = targetBackdropScale,
+        animationSpec = tween(durationMillis = if (nowPlayingDismissFraction > 0f) 40 else 240, easing = FastOutSlowInEasing),
+        label = "backdropScale"
+    )
+    val backdropAlpha by animateFloatAsState(
+        targetValue = if (showNowPlaying) {
+            0.86f + 0.14f * nowPlayingDismissFraction.coerceIn(0f, 1f)
+        } else 1f,
+        animationSpec = tween(durationMillis = 200),
+        label = "backdropAlpha"
+    )
+
     HeliumTheme(
         themeMode = preferences.themeMode,
         colorTheme = preferences.colorTheme
@@ -198,214 +239,275 @@ fun HeliumApp(viewModel: HeliumViewModel) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = backdropScale
+                        scaleY = backdropScale
+                        alpha = backdropAlpha
+                    }
                     .statusBarsPadding()
                     .navigationBarsPadding()
             ) {
                 Box(modifier = Modifier.weight(1f)) {
                     val activeSubRoute = subRouteStack.lastOrNull()
-                    if (activeSubRoute != null) {
-                        when (activeSubRoute) {
-                            SubRoute.Search -> SearchScreen(
-                                state = searchState,
-                                currentTrackId = playbackState.currentTrack?.id,
-                                activeDownloads = activeDownloads,
-                                onBack = { popRoute() },
-                                onQueryChange = { viewModel.updateSearchQuery(it) },
-                                onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
-                                onPlayNext = { viewModel.playNext(it) },
-                                onAddToQueue = { viewModel.addToQueue(it) },
-                                onAddToPlaylist = { playlistPickerTrack = it },
-                                onDownloadOffline = { viewModel.downloadTrack(it) },
-                                onDeleteOffline = { viewModel.deleteOfflineTrack(it) },
-                                onShowSpecs = { specsDialogTrack = it },
-                                onToggleStar = { viewModel.toggleStarred(it) },
-                                onOpenAlbum = { album ->
-                                    viewModel.openAlbum(album)
-                                    pushRoute(SubRoute.AlbumDetail)
-                                },
-                                onOpenArtist = { artist ->
-                                    viewModel.openArtist(artist)
-                                    pushRoute(SubRoute.ArtistDetail)
+                    AnimatedContent(
+                        targetState = activeSubRoute,
+                        transitionSpec = {
+                            val enteringSub = targetState != null && initialState == null
+                            val exitingSub = targetState == null && initialState != null
+                            if (enteringSub || (targetState != null && initialState != null)) {
+                                (slideInHorizontally(
+                                    animationSpec = tween(200, easing = FastOutSlowInEasing),
+                                    initialOffsetX = { it / 6 }
+                                ) + fadeIn(tween(180))) togetherWith
+                                    fadeOut(tween(140))
+                            } else if (exitingSub) {
+                                fadeIn(tween(180)) togetherWith
+                                    (slideOutHorizontally(
+                                        animationSpec = tween(190, easing = FastOutSlowInEasing),
+                                        targetOffsetX = { it / 6 }
+                                    ) + fadeOut(tween(150)))
+                            } else {
+                                fadeIn(tween(150)) togetherWith fadeOut(tween(120))
+                            }
+                        },
+                        label = "subRouteTransition"
+                    ) { route ->
+                        if (route != null) {
+                            when (route) {
+                                SubRoute.Search -> SearchScreen(
+                                    state = searchState,
+                                    searchHistory = preferences.searchHistory,
+                                    currentTrackId = playbackState.currentTrack?.id,
+                                    activeDownloads = activeDownloads,
+                                    onBack = { popRoute() },
+                                    onQueryChange = { viewModel.updateSearchQuery(it) },
+                                    onRemoveHistory = { viewModel.removeSearchHistoryItem(it) },
+                                    onClearHistory = { viewModel.clearSearchHistory() },
+                                    onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
+                                    onPlayNext = { viewModel.playNext(it) },
+                                    onAddToQueue = { viewModel.addToQueue(it) },
+                                    onAddToPlaylist = { playlistPickerTrack = it },
+                                    onDownloadOffline = { viewModel.downloadTrack(it) },
+                                    onDeleteOffline = { viewModel.deleteOfflineTrack(it) },
+                                    onShowSpecs = { specsDialogTrack = it },
+                                    onToggleStar = { viewModel.toggleStarred(it) },
+                                    onOpenAlbum = { album ->
+                                        viewModel.openAlbum(album)
+                                        pushRoute(SubRoute.AlbumDetail)
+                                    },
+                                    onOpenArtist = { artist ->
+                                        viewModel.openArtist(artist)
+                                        pushRoute(SubRoute.ArtistDetail)
+                                    }
+                                )
+
+                                SubRoute.Settings -> SettingsScreen(
+                                    preferences = preferences,
+                                    hasLocalAudioPermission = hasLocalAudioPermission,
+                                    streamCacheSizeBytes = streamCacheSizeBytes,
+                                    coverCacheSizeBytes = coverCacheSizeBytes,
+                                    offlineTracks = offlineTracks,
+                                    onBack = { popRoute() },
+                                    onAddServer = { pushRoute(SubRoute.ServerEditor(null)) },
+                                    onEditServer = { server -> pushRoute(SubRoute.ServerEditor(server)) },
+                                    onToggleLocalEnabled = { viewModel.setLocalEnabled(it) },
+                                    onRequestLocalPermission = { requestPermissions() },
+                                    onRescanLocal = { viewModel.refreshLibrary(clearLocalCache = true) },
+                                    onSelectThemeMode = { viewModel.setThemeMode(it) },
+                                    onSelectColorTheme = { viewModel.setColorTheme(it) },
+                                    onToggleDynamicPlayerBg = { viewModel.setDynamicPlayerBackground(it) },
+                                    onSelectReplayGainMode = { viewModel.setReplayGainMode(it) },
+                                    onToggleBluetoothLyrics = { viewModel.setBluetoothLyricsEnabled(it) },
+                                    onToggleOfflineMode = { viewModel.setOfflineModeEnabled(it) },
+                                    onToggleAutoplay = { viewModel.setAutoplayEnabled(it) },
+                                    onSelectCrossfadeSec = { viewModel.setCrossfadeDurationSec(it) },
+                                    onToggleLyricAlignmentLeft = { viewModel.setLyricAlignmentLeft(it) },
+                                    onSelectCacheLimitMb = { viewModel.setStreamCacheLimitMb(it) },
+                                    onClearStreamCache = { viewModel.clearStreamCache() },
+                                    onClearCoverCache = { viewModel.clearCoverCache() },
+                                    onClearAllOffline = { viewModel.clearAllOfflineDownloads() },
+                                    onSaveDeepSeekConfig = { apiKey, baseUrl, model, limit ->
+                                        viewModel.updateDeepSeekConfig(apiKey, baseUrl, model, limit)
+                                    },
+                                    onTestDeepSeekConnection = { apiKey, baseUrl, model ->
+                                        viewModel.testDeepSeekConnection(apiKey, baseUrl, model)
+                                    },
+                                    updateState = updateState,
+                                    onCheckForUpdates = { viewModel.checkForUpdates(manual = true) }
+                                )
+
+                                SubRoute.AlbumDetail -> AlbumDetailScreen(
+                                    state = albumDetail,
+                                    currentTrackId = playbackState.currentTrack?.id,
+                                    activeDownloads = activeDownloads,
+                                    onBack = { popRoute() },
+                                    onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
+                                    onPlayNext = { viewModel.playNext(it) },
+                                    onAddToQueue = { viewModel.addToQueue(it) },
+                                    onAddToPlaylist = { playlistPickerTrack = it },
+                                    onDownloadTrack = { viewModel.downloadTrack(it) },
+                                    onDownloadAll = { tracks, label -> viewModel.downloadTracksBatch(tracks, label) },
+                                    onDeleteOffline = { viewModel.deleteOfflineTrack(it) },
+                                    onShowSpecs = { specsDialogTrack = it },
+                                    onToggleStar = { viewModel.toggleStarred(it) }
+                                )
+
+                                SubRoute.ArtistDetail -> ArtistDetailScreen(
+                                    state = artistDetail,
+                                    onBack = { popRoute() },
+                                    onOpenAlbum = { album ->
+                                        viewModel.openAlbum(album)
+                                        pushRoute(SubRoute.AlbumDetail)
+                                    }
+                                )
+
+                                SubRoute.PlaylistDetail -> PlaylistDetailScreen(
+                                    state = playlistDetail,
+                                    currentTrackId = playbackState.currentTrack?.id,
+                                    activeDownloads = activeDownloads,
+                                    onBack = { popRoute() },
+                                    onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
+                                    onPlayNext = { viewModel.playNext(it) },
+                                    onAddToQueue = { viewModel.addToQueue(it) },
+                                    onDownloadTrack = { viewModel.downloadTrack(it) },
+                                    onDownloadAll = { tracks, label -> viewModel.downloadTracksBatch(tracks, label) },
+                                    onDeleteOffline = { viewModel.deleteOfflineTrack(it) },
+                                    onShowSpecs = { specsDialogTrack = it },
+                                    onToggleStar = { viewModel.toggleStarred(it) },
+                                    onRenamePlaylist = { pl, newName -> viewModel.renamePlaylist(pl, newName) },
+                                    onDeletePlaylist = { pl -> viewModel.deletePlaylist(pl) { popRoute() } },
+                                    onRemoveTrackAt = { pl, idx -> viewModel.removeTrackFromPlaylist(pl, idx) }
+                                )
+
+                                is SubRoute.ServerEditor -> ServerEditorScreen(
+                                    existingServer = route.server,
+                                    onBack = { popRoute() },
+                                    onTestConnection = { cfg -> viewModel.testServerConnection(cfg) },
+                                    onSave = { cfg -> viewModel.saveServer(cfg) },
+                                    onDelete = route.server?.let { srv ->
+                                        { viewModel.deleteServer(srv.id) }
+                                    }
+                                )
+                            }
+                        } else {
+                            Crossfade(
+                                targetState = currentTab,
+                                animationSpec = tween(durationMillis = 150),
+                                label = "mainTabCrossfade"
+                            ) { tab ->
+                                when (tab) {
+                                    MainTab.HOME -> HomeScreen(
+                                        preferences = preferences,
+                                        libraryState = libraryState,
+                                        dashboardState = homeDashboardState,
+                                        aiInsightState = aiInsightState,
+                                        moodTagBuckets = moodTagBuckets,
+                                        taggedTrackCount = taggedTrackCount,
+                                        isTaggingMoods = isTaggingMoods,
+                                        currentTrackId = playbackState.currentTrack?.id,
+                                        onOpenSearch = { pushRoute(SubRoute.Search) },
+                                        onOpenSettings = { pushRoute(SubRoute.Settings) },
+                                        onRefresh = { viewModel.refreshLibrary(clearLocalCache = true) },
+                                        onToggleOfflineMode = { viewModel.setOfflineModeEnabled(it) },
+                                        onNavigateLibraryTab = { libTab ->
+                                            viewModel.selectLibraryTab(libTab)
+                                            currentTab = MainTab.LIBRARY
+                                        },
+                                        onNavigatePlaylistsTab = { currentTab = MainTab.PLAYLISTS },
+                                        onPlayMix = { viewModel.playMix(it) },
+                                        onOpenAiPlaylist = { showAiPlaylistSheet = true },
+                                        onGenerateAiInsight = { viewModel.generateAiListeningInsight() },
+                                        onTagMoods = { viewModel.tagLibraryMoodsWithAi() },
+                                        onOpenMonthlyReport = { showMonthlyReport = true },
+                                        onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
+                                        onToggleStar = { viewModel.toggleStarred(it) },
+                                        onOpenAlbum = { album ->
+                                            viewModel.openAlbum(album)
+                                            pushRoute(SubRoute.AlbumDetail)
+                                        },
+                                        onOpenArtist = { artist ->
+                                            viewModel.openArtist(artist)
+                                            pushRoute(SubRoute.ArtistDetail)
+                                        },
+                                        onOpenPlaylist = { playlist ->
+                                            viewModel.openPlaylist(playlist)
+                                            pushRoute(SubRoute.PlaylistDetail)
+                                        },
+                                        onSelectStatsWindow = { viewModel.setStatsWindowDays(it) }
+                                    )
+
+                                    MainTab.LIBRARY -> LibraryScreen(
+                                        preferences = preferences,
+                                        libraryState = libraryState,
+                                        currentTrackId = playbackState.currentTrack?.id,
+                                        activeDownloads = activeDownloads,
+                                        writablePlaylistSources = viewModel.getWritablePlaylistSources(),
+                                        hasLocalAudioPermission = hasLocalAudioPermission,
+                                        onRequestLocalPermission = { requestPermissions() },
+                                        onRefresh = { viewModel.refreshLibrary(clearLocalCache = true) },
+                                        onLoadMoreTracks = { viewModel.loadMoreTracks() },
+                                        onLoadMoreAlbums = { viewModel.loadMoreAlbums() },
+                                        onSelectSourceFilter = { viewModel.selectSourceFilter(it) },
+                                        onSelectTab = { viewModel.selectLibraryTab(it) },
+                                        onSelectAlbumListType = { viewModel.selectAlbumListType(it) },
+                                        onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
+                                        onPlayNext = { viewModel.playNext(it) },
+                                        onAddToQueue = { viewModel.addToQueue(it) },
+                                        onPlayNextBatch = { viewModel.playNextBatch(it) },
+                                        onAddToQueueBatch = { viewModel.addTracksToQueueBatch(it) },
+                                        onDownloadBatch = { tracks, label -> viewModel.downloadTracksBatch(tracks, label) },
+                                        onAddToPlaylist = { playlistPickerTrack = it },
+                                        onDownloadOffline = { viewModel.downloadTrack(it) },
+                                        onDeleteOffline = { viewModel.deleteOfflineTrack(it) },
+                                        onShowSpecs = { specsDialogTrack = it },
+                                        onToggleStar = { viewModel.toggleStarred(it) },
+                                        onOpenAlbum = { album ->
+                                            viewModel.openAlbum(album)
+                                            pushRoute(SubRoute.AlbumDetail)
+                                        },
+                                        onOpenArtist = { artist ->
+                                            viewModel.openArtist(artist)
+                                            pushRoute(SubRoute.ArtistDetail)
+                                        },
+                                        onOpenPlaylist = { playlist ->
+                                            viewModel.openPlaylist(playlist)
+                                            pushRoute(SubRoute.PlaylistDetail)
+                                        },
+                                        onCreatePlaylist = { sourceId, name -> viewModel.createPlaylist(sourceId, name) },
+                                        onAddServer = { pushRoute(SubRoute.ServerEditor(null)) }
+                                    )
+
+                                    MainTab.PLAYLISTS -> PlaylistsTabScreen(
+                                        playlists = libraryState.playlists,
+                                        writableSources = viewModel.getWritablePlaylistSources(),
+                                        hasDeepSeekConfigured = preferences.hasDeepSeekConfigured,
+                                        onOpenPlaylist = { playlist ->
+                                            viewModel.openPlaylist(playlist)
+                                            pushRoute(SubRoute.PlaylistDetail)
+                                        },
+                                        onCreatePlaylist = { sourceId, name -> viewModel.createPlaylist(sourceId, name) },
+                                        onPlayMix = { viewModel.playMix(it) },
+                                        onOpenAiPlaylist = { showAiPlaylistSheet = true },
+                                        onRefresh = { viewModel.refreshLibrary(clearLocalCache = false) }
+                                    )
                                 }
-                            )
-
-                            SubRoute.Settings -> SettingsScreen(
-                                preferences = preferences,
-                                hasLocalAudioPermission = hasLocalAudioPermission,
-                                streamCacheSizeBytes = streamCacheSizeBytes,
-                                coverCacheSizeBytes = coverCacheSizeBytes,
-                                offlineTracks = offlineTracks,
-                                onBack = { popRoute() },
-                                onAddServer = { pushRoute(SubRoute.ServerEditor(null)) },
-                                onEditServer = { server -> pushRoute(SubRoute.ServerEditor(server)) },
-                                onToggleLocalEnabled = { viewModel.setLocalEnabled(it) },
-                                onRequestLocalPermission = { requestPermissions() },
-                                onRescanLocal = { viewModel.refreshLibrary(clearLocalCache = true) },
-                                onSelectThemeMode = { viewModel.setThemeMode(it) },
-                                onSelectColorTheme = { viewModel.setColorTheme(it) },
-                                onToggleDynamicPlayerBg = { viewModel.setDynamicPlayerBackground(it) },
-                                onSelectReplayGainMode = { viewModel.setReplayGainMode(it) },
-                                onToggleBluetoothLyrics = { viewModel.setBluetoothLyricsEnabled(it) },
-                                onSelectCacheLimitMb = { viewModel.setStreamCacheLimitMb(it) },
-                                onClearStreamCache = { viewModel.clearStreamCache() },
-                                onClearCoverCache = { viewModel.clearCoverCache() },
-                                onClearAllOffline = { viewModel.clearAllOfflineDownloads() },
-                                onSaveDeepSeekConfig = { apiKey, baseUrl, model, limit ->
-                                    viewModel.updateDeepSeekConfig(apiKey, baseUrl, model, limit)
-                                },
-                                onTestDeepSeekConnection = { apiKey, baseUrl, model ->
-                                    viewModel.testDeepSeekConnection(apiKey, baseUrl, model)
-                                },
-                                updateState = updateState,
-                                onCheckForUpdates = { viewModel.checkForUpdates(manual = true) }
-                            )
-
-                            SubRoute.AlbumDetail -> AlbumDetailScreen(
-                                state = albumDetail,
-                                currentTrackId = playbackState.currentTrack?.id,
-                                activeDownloads = activeDownloads,
-                                onBack = { popRoute() },
-                                onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
-                                onPlayNext = { viewModel.playNext(it) },
-                                onAddToQueue = { viewModel.addToQueue(it) },
-                                onAddToPlaylist = { playlistPickerTrack = it },
-                                onDownloadTrack = { viewModel.downloadTrack(it) },
-                                onDownloadAll = { tracks, label -> viewModel.downloadTracksBatch(tracks, label) },
-                                onDeleteOffline = { viewModel.deleteOfflineTrack(it) },
-                                onShowSpecs = { specsDialogTrack = it },
-                                onToggleStar = { viewModel.toggleStarred(it) }
-                            )
-
-                            SubRoute.ArtistDetail -> ArtistDetailScreen(
-                                state = artistDetail,
-                                onBack = { popRoute() },
-                                onOpenAlbum = { album ->
-                                    viewModel.openAlbum(album)
-                                    pushRoute(SubRoute.AlbumDetail)
-                                }
-                            )
-
-                            SubRoute.PlaylistDetail -> PlaylistDetailScreen(
-                                state = playlistDetail,
-                                currentTrackId = playbackState.currentTrack?.id,
-                                activeDownloads = activeDownloads,
-                                onBack = { popRoute() },
-                                onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
-                                onPlayNext = { viewModel.playNext(it) },
-                                onAddToQueue = { viewModel.addToQueue(it) },
-                                onDownloadTrack = { viewModel.downloadTrack(it) },
-                                onDownloadAll = { tracks, label -> viewModel.downloadTracksBatch(tracks, label) },
-                                onDeleteOffline = { viewModel.deleteOfflineTrack(it) },
-                                onShowSpecs = { specsDialogTrack = it },
-                                onToggleStar = { viewModel.toggleStarred(it) },
-                                onRenamePlaylist = { pl, newName -> viewModel.renamePlaylist(pl, newName) },
-                                onDeletePlaylist = { pl -> viewModel.deletePlaylist(pl) { popRoute() } },
-                                onRemoveTrackAt = { pl, idx -> viewModel.removeTrackFromPlaylist(pl, idx) }
-                            )
-
-                            is SubRoute.ServerEditor -> ServerEditorScreen(
-                                existingServer = activeSubRoute.server,
-                                onBack = { popRoute() },
-                                onTestConnection = { cfg -> viewModel.testServerConnection(cfg) },
-                                onSave = { cfg -> viewModel.saveServer(cfg) },
-                                onDelete = activeSubRoute.server?.let { srv ->
-                                    { viewModel.deleteServer(srv.id) }
-                                }
-                            )
-                        }
-                    } else {
-                        when (currentTab) {
-                            MainTab.HOME -> HomeScreen(
-                                preferences = preferences,
-                                libraryState = libraryState,
-                                dashboardState = homeDashboardState,
-                                aiInsightState = aiInsightState,
-                                currentTrackId = playbackState.currentTrack?.id,
-                                onOpenSearch = { pushRoute(SubRoute.Search) },
-                                onOpenSettings = { pushRoute(SubRoute.Settings) },
-                                onRefresh = { viewModel.refreshLibrary(clearLocalCache = true) },
-                                onNavigateLibraryTab = { tab ->
-                                    viewModel.selectLibraryTab(tab)
-                                    currentTab = MainTab.LIBRARY
-                                },
-                                onNavigatePlaylistsTab = { currentTab = MainTab.PLAYLISTS },
-                                onPlayMix = { viewModel.playMix(it) },
-                                onOpenAiPlaylist = { showAiPlaylistSheet = true },
-                                onGenerateAiInsight = { viewModel.generateAiListeningInsight() },
-                                onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
-                                onToggleStar = { viewModel.toggleStarred(it) },
-                                onOpenAlbum = { album ->
-                                    viewModel.openAlbum(album)
-                                    pushRoute(SubRoute.AlbumDetail)
-                                },
-                                onOpenArtist = { artist ->
-                                    viewModel.openArtist(artist)
-                                    pushRoute(SubRoute.ArtistDetail)
-                                },
-                                onOpenPlaylist = { playlist ->
-                                    viewModel.openPlaylist(playlist)
-                                    pushRoute(SubRoute.PlaylistDetail)
-                                },
-                                onSelectStatsWindow = { viewModel.setStatsWindowDays(it) }
-                            )
-
-                            MainTab.LIBRARY -> LibraryScreen(
-                                preferences = preferences,
-                                libraryState = libraryState,
-                                currentTrackId = playbackState.currentTrack?.id,
-                                activeDownloads = activeDownloads,
-                                writablePlaylistSources = viewModel.getWritablePlaylistSources(),
-                                hasLocalAudioPermission = hasLocalAudioPermission,
-                                onRequestLocalPermission = { requestPermissions() },
-                                onRefresh = { viewModel.refreshLibrary(clearLocalCache = true) },
-                                onLoadMoreTracks = { viewModel.loadMoreTracks() },
-                                onLoadMoreAlbums = { viewModel.loadMoreAlbums() },
-                                onSelectSourceFilter = { viewModel.selectSourceFilter(it) },
-                                onSelectTab = { viewModel.selectLibraryTab(it) },
-                                onSelectAlbumListType = { viewModel.selectAlbumListType(it) },
-                                onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
-                                onPlayNext = { viewModel.playNext(it) },
-                                onAddToQueue = { viewModel.addToQueue(it) },
-                                onAddToPlaylist = { playlistPickerTrack = it },
-                                onDownloadOffline = { viewModel.downloadTrack(it) },
-                                onDeleteOffline = { viewModel.deleteOfflineTrack(it) },
-                                onShowSpecs = { specsDialogTrack = it },
-                                onToggleStar = { viewModel.toggleStarred(it) },
-                                onOpenAlbum = { album ->
-                                    viewModel.openAlbum(album)
-                                    pushRoute(SubRoute.AlbumDetail)
-                                },
-                                onOpenArtist = { artist ->
-                                    viewModel.openArtist(artist)
-                                    pushRoute(SubRoute.ArtistDetail)
-                                },
-                                onOpenPlaylist = { playlist ->
-                                    viewModel.openPlaylist(playlist)
-                                    pushRoute(SubRoute.PlaylistDetail)
-                                },
-                                onCreatePlaylist = { sourceId, name -> viewModel.createPlaylist(sourceId, name) },
-                                onAddServer = { pushRoute(SubRoute.ServerEditor(null)) }
-                            )
-
-                            MainTab.PLAYLISTS -> PlaylistsTabScreen(
-                                playlists = libraryState.playlists,
-                                writableSources = viewModel.getWritablePlaylistSources(),
-                                hasDeepSeekConfigured = preferences.hasDeepSeekConfigured,
-                                onOpenPlaylist = { playlist ->
-                                    viewModel.openPlaylist(playlist)
-                                    pushRoute(SubRoute.PlaylistDetail)
-                                },
-                                onCreatePlaylist = { sourceId, name -> viewModel.createPlaylist(sourceId, name) },
-                                onPlayMix = { viewModel.playMix(it) },
-                                onOpenAiPlaylist = { showAiPlaylistSheet = true },
-                                onRefresh = { viewModel.refreshLibrary(clearLocalCache = false) }
-                            )
+                            }
                         }
                     }
                 }
 
-                // Subtle-corner MiniPlayerBar with circular progress play button & favorite button
-                if (playbackState.currentTrack != null && subRouteStack.lastOrNull() !is SubRoute.ServerEditor) {
+                // Subtle-corner MiniPlayerBar with follow-finger swipe & spring transitions
+                AnimatedVisibility(
+                    visible = playbackState.currentTrack != null && subRouteStack.lastOrNull() !is SubRoute.ServerEditor,
+                    enter = slideInVertically(
+                        animationSpec = tween(220, easing = FastOutSlowInEasing),
+                        initialOffsetY = { it / 2 }
+                    ) + fadeIn(tween(180)),
+                    exit = slideOutVertically(
+                        animationSpec = tween(180, easing = FastOutSlowInEasing),
+                        targetOffsetY = { it / 2 }
+                    ) + fadeOut(tween(140))
+                ) {
                     MiniPlayerBar(
                         playbackState = playbackState,
                         onOpenNowPlaying = { showNowPlaying = true },
@@ -417,7 +519,11 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                 }
 
                 // Crisp subtle-corner Bottom Navigation Dock (首页 / 曲库 / 歌单)
-                if (subRouteStack.isEmpty()) {
+                AnimatedVisibility(
+                    visible = subRouteStack.isEmpty(),
+                    enter = fadeIn(tween(160)),
+                    exit = fadeOut(tween(120))
+                ) {
                     val dockShape = RoundedCornerShape(8.dp)
                     val tabShape = RoundedCornerShape(6.dp)
                     Row(
@@ -432,13 +538,21 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                     ) {
                         MainTab.entries.forEach { tab ->
                             val selected = currentTab == tab
+                            val tabBg by animateColorAsState(
+                                targetValue = if (selected) SaltTheme.colors.highlight else Color.Transparent,
+                                animationSpec = tween(180),
+                                label = "dockTabBg"
+                            )
+                            val tabFg by animateColorAsState(
+                                targetValue = if (selected) SaltTheme.colors.onHighlight else SaltTheme.colors.subText,
+                                animationSpec = tween(180),
+                                label = "dockTabFg"
+                            )
                             Row(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(tabShape)
-                                    .background(
-                                        if (selected) SaltTheme.colors.highlight else Color.Transparent
-                                    )
+                                    .background(tabBg)
                                     .clickable { currentTab = tab }
                                     .padding(vertical = 10.dp),
                                 horizontalArrangement = Arrangement.Center,
@@ -447,13 +561,13 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                 Icon(
                                     imageVector = tab.icon,
                                     contentDescription = tab.label,
-                                    tint = if (selected) SaltTheme.colors.onHighlight else SaltTheme.colors.subText,
+                                    tint = tabFg,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = tab.label,
-                                    color = if (selected) SaltTheme.colors.onHighlight else SaltTheme.colors.subText,
+                                    color = tabFg,
                                     fontSize = 13.sp,
                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                                 )
@@ -463,16 +577,33 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                 }
             }
 
-            // Full-screen Now Playing overlay
+            // Full-screen Now Playing overlay with follow-finger swipe-down dismiss
             AnimatedVisibility(
                 visible = showNowPlaying,
-                enter = slideInVertically(initialOffsetY = { it }),
-                exit = slideOutVertically(targetOffsetY = { it })
+                enter = slideInVertically(
+                    animationSpec = tween(260, easing = FastOutSlowInEasing),
+                    initialOffsetY = { it }
+                ),
+                exit = slideOutVertically(
+                    animationSpec = tween(220, easing = FastOutSlowInEasing),
+                    targetOffsetY = { it }
+                )
             ) {
                 NowPlayingScreen(
                     playbackState = playbackState,
                     dynamicBackgroundEnabled = preferences.dynamicPlayerBackground,
-                    onDismiss = { showNowPlaying = false },
+                    lyricAlignmentLeft = preferences.lyricAlignmentLeft,
+                    onToggleLyricAlignment = {
+                        viewModel.setLyricAlignmentLeft(!preferences.lyricAlignmentLeft)
+                    },
+                    onTranslateLyrics = { viewModel.translateCurrentLyrics() },
+                    onToggleAutoplay = { viewModel.setAutoplayEnabled(it) },
+                    onFeedback = { viewModel.showBanner(it) },
+                    onDismissDragFraction = { nowPlayingDismissFraction = it },
+                    onDismiss = {
+                        nowPlayingDismissFraction = 0f
+                        showNowPlaying = false
+                    },
                     onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
                     onSkipNext = { viewModel.playbackController.skipNext() },
                     onSkipPrevious = { viewModel.playbackController.skipPrevious() },
@@ -500,8 +631,8 @@ fun HeliumApp(viewModel: HeliumViewModel) {
             // Crisp subtle-corner floating toast banner
             AnimatedVisibility(
                 visible = statusBanner != null,
-                enter = fadeIn(),
-                exit = fadeOut(),
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(150)),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
@@ -553,10 +684,23 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                 onGenerate = { scenePrompt, targetCount ->
                     viewModel.generateAiPlaylist(scenePrompt = scenePrompt, targetCount = targetCount)
                 },
+                onRefine = { instruction -> viewModel.refineAiPlaylist(instruction) },
+                onRemovePick = { trackId -> viewModel.removeAiPlaylistPick(trackId) },
                 onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
                 onSaveToServer = { sourceId, title ->
                     viewModel.saveAiPlaylistToServer(sourceId = sourceId, customName = title)
                 }
+            )
+        }
+
+        if (showMonthlyReport) {
+            val reportData = remember(homeDashboardState, aiInsightState.insight) {
+                viewModel.buildMonthlyReportData()
+            }
+            MonthlyReportSheet(
+                report = reportData,
+                onDismiss = { showMonthlyReport = false },
+                onFeedback = { viewModel.showBanner(it) }
             )
         }
 

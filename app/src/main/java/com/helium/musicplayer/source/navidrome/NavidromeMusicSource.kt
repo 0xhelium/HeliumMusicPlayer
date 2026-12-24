@@ -176,6 +176,15 @@ class NavidromeMusicSource(
         }
     }
 
+    override suspend fun getSimilarTracks(track: Track, count: Int): Result<List<Track>> = runCatching {
+        val similar = runCatching { api.getSimilarSongs2(track.remoteId, count) }
+            .getOrDefault(emptyList())
+        val songs = similar.ifEmpty {
+            api.getRandomSongs(size = count.coerceIn(5, 30))
+        }
+        songs.map { it.toTrack() }.filterNot { it.id == track.id }
+    }
+
     override suspend fun setStarred(track: Track, starred: Boolean): Result<Unit> = runCatching {
         if (starred) api.star(track.remoteId) else api.unstar(track.remoteId)
     }

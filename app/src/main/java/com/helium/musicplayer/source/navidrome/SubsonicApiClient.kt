@@ -146,6 +146,17 @@ class SubsonicApiClient(
         return resp.starred2 ?: Starred2Dto()
     }
 
+    suspend fun getSimilarSongs2(songId: String, count: Int = 12): List<SongDto> {
+        val resp = execute(
+            "getSimilarSongs2",
+            listOf(
+                "id" to songId,
+                "count" to count.coerceIn(1, 50).toString()
+            )
+        )
+        return resp.similarSongs2?.song.orEmpty()
+    }
+
     suspend fun star(songId: String) {
         execute("star", listOf("id" to songId))
     }

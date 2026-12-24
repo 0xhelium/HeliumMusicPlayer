@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
@@ -75,11 +76,14 @@ fun AiPlaylistSheet(
     onDismiss: () -> Unit,
     onOpenSettings: () -> Unit,
     onGenerate: (scenePrompt: String?, targetCount: Int) -> Unit,
+    onRefine: (instruction: String) -> Unit = {},
+    onRemovePick: (trackId: String) -> Unit = {},
     onPlayTracks: (List<Track>, Int) -> Unit,
     onSaveToServer: (sourceId: String, title: String) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var sceneInput by remember { mutableStateOf("") }
+    var refineInput by remember { mutableStateOf("") }
     var selectedPreset by remember { mutableStateOf("常听专属") }
     var targetCount by remember { mutableIntStateOf(25) }
     var selectedSourceId by remember(writableSources) {
@@ -408,11 +412,58 @@ fun AiPlaylistSheet(
                     }
                 }
 
-                // Track list with AI pick reasons
+                // Conversational incremental refinement bar
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(chipShape)
+                            .background(SaltTheme.colors.background)
+                            .border(Dp.Hairline, SaltTheme.colors.stroke, chipShape)
+                    ) {
+                        ItemEdit(
+                            text = refineInput,
+                            onChange = { refineInput = it },
+                            hint = "追加微调（如：去掉摇滚、节奏再慢一点）"
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(chipShape)
+                            .background(
+                                if (refineInput.isNotBlank()) SaltTheme.colors.highlight
+                                else SaltTheme.colors.background
+                            )
+                            .border(
+                                Dp.Hairline,
+                                if (refineInput.isNotBlank()) SaltTheme.colors.highlight else SaltTheme.colors.stroke,
+                                chipShape
+                            )
+                            .clickable(enabled = refineInput.isNotBlank() && !state.isGenerating) {
+                                val cmd = refineInput.trim()
+                                refineInput = ""
+                                onRefine(cmd)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = "微调",
+                            color = if (refineInput.isNotBlank()) SaltTheme.colors.onHighlight else SaltTheme.colors.subText,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                // Track list with AI pick reasons + single-track remove
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 320.dp)
+                        .heightIn(max = 280.dp)
                         .clip(cardShape)
                         .background(SaltTheme.colors.background)
                         .border(Dp.Hairline, SaltTheme.colors.stroke, cardShape),
@@ -461,6 +512,15 @@ fun AiPlaylistSheet(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "移出",
+                                tint = SaltTheme.colors.subText,
+                                modifier = Modifier
+                                    .padding(start = 6.dp)
+                                    .size(18.dp)
+                                    .clickable { onRemovePick(pick.track.id) }
+                            )
                         }
                         if (index < generated.picks.lastIndex) {
                             ItemDivider(startIndent = 62.dp)

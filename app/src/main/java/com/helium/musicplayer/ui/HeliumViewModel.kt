@@ -220,6 +220,33 @@ class HeliumViewModel(
     private val _aiInsightState = MutableStateFlow(AiInsightUiState())
     val aiInsightState: StateFlow<AiInsightUiState> = _aiInsightState.asStateFlow()
 
+    private val _isTaggingMoods = MutableStateFlow(false)
+    val isTaggingMoods: StateFlow<Boolean> = _isTaggingMoods.asStateFlow()
+
+    private val allMoodTagEntities = cacheDao.observeAllMoodTags()
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val moodTagBuckets: StateFlow<Map<String, List<Track>>> =
+        kotlinx.coroutines.flow.combine(_libraryState, allMoodTagEntities) { lib, entities ->
+            if (entities.isEmpty() || lib.tracks.isEmpty()) return@combine emptyMap()
+            val trackById = lib.tracks.associateBy { it.id }
+            val result = LinkedHashMap<String, MutableList<Track>>()
+            com.helium.musicplayer.data.ai.DeepSeekService.CANONICAL_MOOD_TAGS.forEach { tag ->
+                result[tag] = mutableListOf()
+            }
+            for (entity in entities) {
+                val track = trackById[entity.trackId] ?: continue
+                entity.moodTagsCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }.forEach { tag ->
+                    result.getOrPut(tag) { mutableListOf() }.add(track)
+                }
+            }
+            result.filterValues { it.isNotEmpty() }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyMap())
+
+    val taggedTrackCount: StateFlow<Int> =
+        kotlinx.coroutines.flow.combine(allMoodTagEntities) { arr -> arr[0].size }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 0)
+
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
@@ -234,7 +261,9 @@ class HeliumViewModel(
         checkForUpdates(manual = false)
         viewModelScope.launch {
             configStore.preferencesFlow
-                .distinctUntilChangedBy { Triple(it.servers, it.localEnabled, it.selectedSourceFilter) }
+                .distinctUntilChangedBy {
+                    listOf(it.servers, it.localEnabled, it.selectedSourceFilter, it.offlineModeEnabled)
+                }
                 .collectLatest { prefs ->
                     loadLibrary(prefs, _libraryState.value.albumListType)
                 }
@@ -297,6 +326,36 @@ class HeliumViewModel(
     private fun loadLibrary(prefs: AppPreferences, albumListType: AlbumListType) {
         libraryJob?.cancel()
         libraryJob = viewModelScope.launch {
+            // Pure Offline Mode: zero remote requests, show only local + downloaded + stream-cached tracks
+            if (prefs.offlineModeEnabled) {
+                _libraryState.update { it.copy(isLoading = true, errors = emptyList()) }
+                val offlineSnap = libraryRepository.loadOfflineOnlyLibrary(
+                    servers = prefs.servers,
+                    localEnabled = prefs.localEnabled,
+                    sourceFilter = prefs.selectedSourceFilter,
+                    isStreamCached = { id -> audioCacheManager.isTrackCached(id) }
+                )
+                playbackController.updateCatalogSnapshot(offlineSnap.tracks)
+                _libraryState.update {
+                    it.copy(
+                        tracks = offlineSnap.tracks,
+                        albums = offlineSnap.albums,
+                        artists = offlineSnap.artists,
+                        playlists = offlineSnap.playlists,
+                        starredTracks = offlineSnap.starredTracks,
+                        totalTrackCount = offlineSnap.totalTrackCount,
+                        totalAlbumCount = offlineSnap.totalAlbumCount,
+                        totalArtistCount = offlineSnap.totalArtistCount,
+                        totalPlaylistCount = offlineSnap.totalPlaylistCount,
+                        isLoading = false,
+                        hasMoreTracks = false,
+                        hasMoreAlbums = false,
+                        errors = emptyList()
+                    )
+                }
+                return@launch
+            }
+
             // 1. Instantly hydrate UI from Room cache for zero-wait cold start & offline browsing
             val cached = libraryRepository.loadCachedLibrary(
                 servers = prefs.servers,
@@ -304,6 +363,7 @@ class HeliumViewModel(
                 sourceFilter = prefs.selectedSourceFilter
             )
             if (cached != null && _libraryState.value.tracks.isEmpty()) {
+                playbackController.updateCatalogSnapshot(cached.tracks)
                 _libraryState.update {
                     it.copy(
                         tracks = cached.tracks,
@@ -337,6 +397,7 @@ class HeliumViewModel(
             val loadedAlbums = snapshot.albums.ifEmpty { cached?.albums.orEmpty() }
             val loadedArtists = snapshot.artists.ifEmpty { cached?.artists.orEmpty() }
             val loadedPlaylists = snapshot.playlists.ifEmpty { cached?.playlists.orEmpty() }
+            playbackController.updateCatalogSnapshot(loadedTracks)
             _libraryState.update {
                 it.copy(
                     tracks = loadedTracks,
@@ -375,6 +436,7 @@ class HeliumViewModel(
                     offset += LibraryRepository.TRACK_PAGE_SIZE
                     _libraryState.update { state ->
                         val merged = (state.tracks + nextBatch).distinctBy { it.id }
+                        playbackController.updateCatalogSnapshot(merged)
                         state.copy(
                             tracks = merged,
                             totalTrackCount = maxOf(state.totalTrackCount, merged.size),
@@ -402,6 +464,7 @@ class HeliumViewModel(
             )
             _libraryState.update { state ->
                 val merged = (state.tracks + nextBatch).distinctBy { it.id }
+                playbackController.updateCatalogSnapshot(merged)
                 state.copy(
                     tracks = merged,
                     isLoadingMoreTracks = false,
@@ -646,17 +709,33 @@ class HeliumViewModel(
             return
         }
         searchJob = viewModelScope.launch {
-            delay(300L)
+            delay(220L)
             _searchState.update { it.copy(isSearching = true) }
             val prefs = preferences.value
+            val lib = _libraryState.value
             val result = libraryRepository.search(
                 query = query,
                 servers = prefs.servers,
                 localEnabled = prefs.localEnabled,
-                sourceFilter = prefs.selectedSourceFilter
+                sourceFilter = prefs.selectedSourceFilter,
+                offlineModeEnabled = prefs.offlineModeEnabled,
+                inMemoryTracks = lib.tracks,
+                inMemoryAlbums = lib.albums,
+                inMemoryArtists = lib.artists
             )
             _searchState.update { it.copy(result = result, isSearching = false) }
+            if (result.tracks.isNotEmpty() || result.albums.isNotEmpty() || result.artists.isNotEmpty()) {
+                configStore.recordSearchQuery(query)
+            }
         }
+    }
+
+    fun removeSearchHistoryItem(query: String) {
+        viewModelScope.launch { configStore.removeSearchQuery(query) }
+    }
+
+    fun clearSearchHistory() {
+        viewModelScope.launch { configStore.clearSearchHistory() }
     }
 
     fun playTracks(tracks: List<Track>, startIndex: Int = 0) {
@@ -668,9 +747,34 @@ class HeliumViewModel(
         showBanner("下一首播放：${track.title}")
     }
 
+    fun playNextBatch(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        playbackController.playNextBatch(tracks)
+        showBanner("已将 ${tracks.size} 首加入下一首播放")
+    }
+
     fun addToQueue(track: Track) {
         playbackController.addToQueue(track)
         showBanner("已加入播放队列：${track.title}")
+    }
+
+    fun addTracksToQueueBatch(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        playbackController.addTracksToQueue(tracks)
+        showBanner("已将 ${tracks.size} 首加入播放队列")
+    }
+
+    fun addTracksToPlaylistBatch(playlist: Playlist, tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        viewModelScope.launch {
+            val res = libraryRepository.addTracksToPlaylist(playlist, tracks)
+            res.onSuccess {
+                showBanner("已批量添加至「${playlist.name}」")
+                refreshLibrary(clearLocalCache = false)
+            }.onFailure { err ->
+                showBanner("添加失败：${err.message}")
+            }
+        }
     }
 
     fun toggleStarred(track: Track) {
@@ -958,6 +1062,170 @@ class HeliumViewModel(
                 }
             }
         }
+    }
+
+    fun setOfflineModeEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            configStore.setOfflineModeEnabled(enabled)
+            showBanner(if (enabled) "已开启纯离线模式（仅展示本地与已缓存曲目）" else "已关闭纯离线模式")
+        }
+    }
+
+    fun setAutoplayEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            configStore.setAutoplayEnabled(enabled)
+            showBanner(if (enabled) "已开启播完自动续播 ∞" else "已关闭播完自动续播")
+        }
+    }
+
+    fun setCrossfadeDurationSec(seconds: Int) {
+        viewModelScope.launch {
+            configStore.setCrossfadeDurationSec(seconds)
+        }
+    }
+
+    fun setLyricAlignmentLeft(leftAligned: Boolean) {
+        viewModelScope.launch {
+            configStore.setLyricAlignmentLeft(leftAligned)
+        }
+    }
+
+    fun translateCurrentLyrics() {
+        val prefs = preferences.value
+        if (!prefs.hasDeepSeekConfigured) {
+            showBanner("请先在设置中填写 DeepSeek API Key 才能翻译歌词")
+            return
+        }
+        playbackController.translateCurrentLyrics(
+            apiKey = prefs.deepSeekApiKey,
+            baseUrl = prefs.deepSeekBaseUrl,
+            model = prefs.deepSeekModel,
+            onFeedback = { msg -> showBanner(msg) }
+        )
+    }
+
+    fun removeAiPlaylistPick(trackId: String) {
+        _aiPlaylistState.update { state ->
+            val current = state.playlist ?: return@update state
+            val remaining = current.picks.filterNot { it.track.id == trackId }
+            state.copy(playlist = current.copy(picks = remaining))
+        }
+    }
+
+    fun refineAiPlaylist(instruction: String) {
+        val prefs = preferences.value
+        val current = _aiPlaylistState.value.playlist ?: return
+        if (instruction.isBlank()) return
+        if (!prefs.hasDeepSeekConfigured) {
+            _aiPlaylistState.update { it.copy(error = "请先配置 DeepSeek API Key") }
+            return
+        }
+        val lib = _libraryState.value
+        aiPlaylistJob?.cancel()
+        aiPlaylistJob = viewModelScope.launch {
+            _aiPlaylistState.update { it.copy(isGenerating = true, error = null, savedBanner = null) }
+            val res = deepSeekService.refinePlaylist(
+                apiKey = prefs.deepSeekApiKey,
+                baseUrl = prefs.deepSeekBaseUrl,
+                model = prefs.deepSeekModel,
+                currentPlaylist = current,
+                refinementInstruction = instruction,
+                tracks = lib.tracks,
+                starredTracks = lib.starredTracks,
+                history = recentPlayHistory.value,
+                candidateLimit = prefs.deepSeekCandidateLimit
+            )
+            res.onSuccess { refined ->
+                _aiPlaylistState.update { it.copy(isGenerating = false, playlist = refined, error = null) }
+            }.onFailure { err ->
+                _aiPlaylistState.update { it.copy(isGenerating = false, error = err.message ?: "微调失败") }
+            }
+        }
+    }
+
+    fun tagLibraryMoodsWithAi() {
+        val prefs = preferences.value
+        if (!prefs.hasDeepSeekConfigured) {
+            showBanner("请先在设置中填写 DeepSeek API Key")
+            return
+        }
+        if (_isTaggingMoods.value) return
+        val libTracks = _libraryState.value.tracks
+        if (libTracks.isEmpty()) {
+            showBanner("曲库为空，暂无可打标曲目")
+            return
+        }
+        viewModelScope.launch {
+            _isTaggingMoods.value = true
+            val existingIds = cacheDao.getAllMoodTags().map { it.trackId }.toSet()
+            val untagged = libTracks.filterNot { it.id in existingIds }.take(120)
+            if (untagged.isEmpty()) {
+                _isTaggingMoods.value = false
+                showBanner("当前已加载的曲库均已完成 AI 情绪打标")
+                return@launch
+            }
+            val res = deepSeekService.tagLibraryMoods(
+                apiKey = prefs.deepSeekApiKey,
+                baseUrl = prefs.deepSeekBaseUrl,
+                model = prefs.deepSeekModel,
+                tracks = untagged
+            )
+            res.onSuccess { tagMap ->
+                val now = System.currentTimeMillis()
+                val entities = tagMap.map { (trackId, tags) ->
+                    com.helium.musicplayer.data.db.TrackMoodTagEntity(
+                        trackId = trackId,
+                        moodTagsCsv = tags.joinToString(","),
+                        updatedAtMs = now
+                    )
+                }
+                cacheDao.upsertMoodTags(entities)
+                showBanner("已为 ${entities.size} 首歌曲写入本地情绪标签")
+            }.onFailure { err ->
+                showBanner("情绪打标失败：${err.message}")
+            }
+            _isTaggingMoods.value = false
+        }
+    }
+
+    fun buildMonthlyReportData(): com.helium.musicplayer.ui.components.MonthlyReportData {
+        val history = recentPlayHistory.value
+        val thirtyDaysAgo = System.currentTimeMillis() - 30L * 86_400_000L
+        val recent30 = history.filter { it.playedAtMs >= thirtyDaysAgo }
+        val stats30 = com.helium.musicplayer.data.ListeningStatsEngine.computeStats(
+            history = history,
+            starredCount = _libraryState.value.starredTracks.size,
+            windowDays = 30
+        )
+        val topArtists = recent30
+            .filter { it.artist.isNotBlank() }
+            .groupingBy { it.artist }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .take(5)
+            .map { it.key to it.value }
+        val topTracks = recent30
+            .groupBy { it.trackId }
+            .entries
+            .sortedByDescending { it.value.size }
+            .take(5)
+            .map { (_, list) ->
+                val first = list.first()
+                "${first.title} - ${first.artist}" to list.size
+            }
+        val aiInsight = _aiInsightState.value.insight
+        return com.helium.musicplayer.ui.components.MonthlyReportData(
+            totalPlays = stats30.totalPlays,
+            totalHours = stats30.totalHours,
+            uniqueArtists = stats30.uniqueArtists,
+            streakDays = stats30.streakDays,
+            peakInsight = stats30.peakInsight,
+            topArtists = topArtists,
+            topTracks = topTracks,
+            personaTag = aiInsight?.personaTag,
+            aiSummary = aiInsight?.summary
+        )
     }
 
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {

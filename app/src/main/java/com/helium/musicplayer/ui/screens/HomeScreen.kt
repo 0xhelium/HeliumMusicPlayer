@@ -99,15 +99,21 @@ fun HomeScreen(
     libraryState: LibraryUiState,
     dashboardState: HomeDashboardUiState,
     aiInsightState: com.helium.musicplayer.ui.AiInsightUiState,
+    moodTagBuckets: Map<String, List<Track>> = emptyMap(),
+    taggedTrackCount: Int = 0,
+    isTaggingMoods: Boolean = false,
     currentTrackId: String?,
     onOpenSearch: () -> Unit,
     onOpenSettings: () -> Unit,
     onRefresh: () -> Unit,
+    onToggleOfflineMode: (Boolean) -> Unit = {},
     onNavigateLibraryTab: (LibraryTab) -> Unit,
     onNavigatePlaylistsTab: () -> Unit,
     onPlayMix: (MixKind) -> Unit,
     onOpenAiPlaylist: () -> Unit,
     onGenerateAiInsight: () -> Unit,
+    onTagMoods: () -> Unit = {},
+    onOpenMonthlyReport: () -> Unit = {},
     onPlayTracks: (List<Track>, Int) -> Unit,
     onToggleStar: (Track) -> Unit,
     onOpenAlbum: (Album) -> Unit,
@@ -120,11 +126,16 @@ fun HomeScreen(
     var inspectedBucket by remember { mutableStateOf<Pair<String, List<Track>>?>(null) }
 
     val enabledServers = preferences.servers.filter { it.enabled }
-    val primaryServer = enabledServers.firstOrNull()
-    val serverHostLabel = remember(primaryServer) {
-        primaryServer?.baseUrl?.let { raw ->
-            runCatching { URI(raw).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: primaryServer.name
-        } ?: "本地曲库"
+    val primaryServer = enabledServers.firstOrNull { it.id == preferences.selectedSourceFilter }
+        ?: enabledServers.firstOrNull()
+    val serverHostLabel = remember(primaryServer, preferences.offlineModeEnabled) {
+        if (preferences.offlineModeEnabled) {
+            "纯离线曲库"
+        } else {
+            primaryServer?.baseUrl?.let { raw ->
+                runCatching { URI(raw).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: primaryServer.name
+            } ?: "本地曲库"
+        }
     }
 
     val hour = remember { LocalTime.now().hour }
@@ -135,7 +146,8 @@ fun HomeScreen(
         in 18..22 -> "晚上好"
         else -> "夜深了"
     }
-    val hourSuffix = if (hour == 0) "0am" else if (hour < 12) "${hour}am" else "${hour}pm"
+    val displayUsername = primaryServer?.username?.trim()?.takeIf { it.isNotBlank() }
+    val heroGreeting = if (displayUsername != null) "$greeting，$displayUsername" else greeting
 
     val cardShape = RoundedCornerShape(8.dp)
     val smallShape = RoundedCornerShape(6.dp)
@@ -147,7 +159,7 @@ fun HomeScreen(
         contentPadding = PaddingValues(bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Top Header Bar with live connection status badge & quick actions
+        // 1. Top Header Bar with live connection/offline status badge & quick actions
         item {
             Row(
                 modifier = Modifier
@@ -161,15 +173,25 @@ fun HomeScreen(
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                val isConnected = enabledServers.isNotEmpty() && libraryState.errors.isEmpty()
-                val statusBg = if (isConnected) Color(0xFF2E7D32).copy(alpha = 0.14f)
-                else SaltTheme.colors.subText.copy(alpha = 0.12f)
-                val statusFg = if (isConnected) Color(0xFF2E7D32) else SaltTheme.colors.subText
+                val isOffline = preferences.offlineModeEnabled
+                val isConnected = !isOffline && enabledServers.isNotEmpty() && libraryState.errors.isEmpty()
+                val statusBg = when {
+                    isOffline -> SaltTheme.colors.highlight.copy(alpha = 0.16f)
+                    isConnected -> Color(0xFF2E7D32).copy(alpha = 0.14f)
+                    else -> SaltTheme.colors.subText.copy(alpha = 0.12f)
+                }
+                val statusFg = when {
+                    isOffline -> SaltTheme.colors.highlight
+                    isConnected -> Color(0xFF2E7D32)
+                    else -> SaltTheme.colors.subText
+                }
                 Row(
                     modifier = Modifier
                         .clip(smallShape)
                         .background(statusBg)
-                        .clickable(onClick = onOpenSettings)
+                        .clickable {
+                            if (isOffline) onToggleOfflineMode(false) else onOpenSettings()
+                        }
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -182,6 +204,7 @@ fun HomeScreen(
                     )
                     Text(
                         text = when {
+                            isOffline -> "离线模式 · 点此退出"
                             enabledServers.isEmpty() -> "仅本地"
                             libraryState.errors.isNotEmpty() -> "连接异常"
                             else -> "已连接"
@@ -236,7 +259,7 @@ fun HomeScreen(
                     .padding(14.dp)
             ) {
                 Text(
-                    text = "$greeting，$hourSuffix",
+                    text = heroGreeting,
                     color = Color.White,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold
@@ -363,6 +386,80 @@ fun HomeScreen(
                                 fontWeight = FontWeight.Medium,
                                 fontSize = 13.sp
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3.5 Local AI Mood & Scene Slices (0-latency Room-cached mood tags)
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "情绪切片",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (taggedTrackCount > 0) "本地已打标 $taggedTrackCount 首 · 0 延迟" else "AI 离线情绪标签库",
+                        color = SaltTheme.colors.subText,
+                        fontSize = 11.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(SaltTheme.colors.highlight.copy(alpha = 0.14f))
+                            .clickable(enabled = !isTaggingMoods) {
+                                if (preferences.hasDeepSeekConfigured) onTagMoods() else onOpenSettings()
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = if (isTaggingMoods) "AI 打标中..." else if (taggedTrackCount > 0) "继续打标" else "AI 打标",
+                            color = SaltTheme.colors.highlight,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                if (moodTagBuckets.isNotEmpty()) {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(moodTagBuckets.entries.toList(), key = { "mood_${it.key}" }) { (tag, tracks) ->
+                            Row(
+                                modifier = Modifier
+                                    .clip(smallShape)
+                                    .background(SaltTheme.colors.subBackground)
+                                    .border(Dp.Hairline, SaltTheme.colors.stroke, smallShape)
+                                    .clickable { inspectedBucket = "情绪 · $tag" to tracks }
+                                    .padding(horizontal = 11.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "# $tag",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp,
+                                    color = SaltTheme.colors.text
+                                )
+                                Text(
+                                    text = "${tracks.size}",
+                                    fontSize = 11.sp,
+                                    color = SaltTheme.colors.highlight,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }
@@ -612,6 +709,7 @@ fun HomeScreen(
                 hasDeepSeekConfigured = preferences.hasDeepSeekConfigured,
                 onSelectWindow = onSelectStatsWindow,
                 onGenerateAiInsight = onGenerateAiInsight,
+                onOpenMonthlyReport = onOpenMonthlyReport,
                 onOpenSettings = onOpenSettings,
                 modifier = Modifier.padding(horizontal = 14.dp)
             )
@@ -996,6 +1094,7 @@ private fun ListeningStatsCard(
     hasDeepSeekConfigured: Boolean,
     onSelectWindow: (Int) -> Unit,
     onGenerateAiInsight: () -> Unit,
+    onOpenMonthlyReport: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1315,6 +1414,27 @@ private fun ListeningStatsCard(
                     fontSize = 12.sp,
                     modifier = Modifier.weight(1f)
                 )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(SaltTheme.colors.subBackground)
+                        .border(Dp.Hairline, SaltTheme.colors.stroke, RoundedCornerShape(4.dp))
+                        .clickable(onClick = onOpenMonthlyReport)
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "生成月报",
+                        color = SaltTheme.colors.text,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(4.dp))
@@ -1322,7 +1442,7 @@ private fun ListeningStatsCard(
                         .clickable(enabled = !aiInsightState.isGenerating) {
                             if (hasDeepSeekConfigured) onGenerateAiInsight() else onOpenSettings()
                         }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
                 ) {
                     Text(
                         text = when {
