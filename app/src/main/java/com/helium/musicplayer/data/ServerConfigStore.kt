@@ -37,6 +37,7 @@ data class AppPreferences(
     val playbackSpeed: Float = 1.0f,
     val replayGainMode: ReplayGainMode = ReplayGainMode.TRACK,
     val bluetoothLyricsEnabled: Boolean = false,
+    val vivoOriginOsCardEnabled: Boolean = true,
     val streamCacheLimitMb: Int = 1024,
     val deepSeekApiKey: String = "",
     val deepSeekBaseUrl: String = DEFAULT_DEEPSEEK_BASE_URL,
@@ -94,6 +95,7 @@ class ServerConfigStore(private val context: Context) {
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
         val REPLAY_GAIN_MODE = stringPreferencesKey("replay_gain_mode")
         val BLUETOOTH_LYRICS = booleanPreferencesKey("bluetooth_lyrics")
+        val VIVO_ORIGIN_OS_CARD = booleanPreferencesKey("vivo_origin_os_card")
         val STREAM_CACHE_LIMIT_MB = intPreferencesKey("stream_cache_limit_mb")
         val PLAYBACK_SNAPSHOT_JSON = stringPreferencesKey("playback_snapshot_json")
         val DEEPSEEK_API_KEY = stringPreferencesKey("deepseek_api_key")
@@ -157,6 +159,7 @@ class ServerConfigStore(private val context: Context) {
             playbackSpeed = (prefs[Keys.PLAYBACK_SPEED] ?: 1.0f).coerceIn(0.5f, 2.0f),
             replayGainMode = replayGainMode,
             bluetoothLyricsEnabled = prefs[Keys.BLUETOOTH_LYRICS] ?: false,
+            vivoOriginOsCardEnabled = prefs[Keys.VIVO_ORIGIN_OS_CARD] ?: true,
             streamCacheLimitMb = prefs[Keys.STREAM_CACHE_LIMIT_MB] ?: 1024,
             deepSeekApiKey = prefs[Keys.DEEPSEEK_API_KEY].orEmpty(),
             deepSeekBaseUrl = prefs[Keys.DEEPSEEK_BASE_URL]
@@ -242,6 +245,10 @@ class ServerConfigStore(private val context: Context) {
 
     suspend fun setBluetoothLyricsEnabled(enabled: Boolean) {
         context.heliumDataStore.edit { it[Keys.BLUETOOTH_LYRICS] = enabled }
+    }
+
+    suspend fun setVivoOriginOsCardEnabled(enabled: Boolean) {
+        context.heliumDataStore.edit { it[Keys.VIVO_ORIGIN_OS_CARD] = enabled }
     }
 
     suspend fun setStreamCacheLimitMb(limitMb: Int) {

@@ -227,6 +227,45 @@ class HeliumViewModel(
     private val _isTaggingMoods = MutableStateFlow(false)
     val isTaggingMoods: StateFlow<Boolean> = _isTaggingMoods.asStateFlow()
 
+    private val _moodTagError = MutableStateFlow<String?>(null)
+    val moodTagError: StateFlow<String?> = _moodTagError.asStateFlow()
+
+    private val allArtistMetadataEntities = cacheDao.observeAllArtistMetadata()
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    /**
+     * Reactive map of lowercase artist name -> best available avatar URL.
+     * Priority: 1) Room enriched portrait (Deezer/Wikipedia/Last.fm), 2) source coverArtUrl, 3) artist's album/track cover fallback.
+     */
+    val artistAvatarMap: StateFlow<Map<String, String>> =
+        kotlinx.coroutines.flow.combine(_libraryState, allArtistMetadataEntities) { lib, enrichedList ->
+            val map = LinkedHashMap<String, String>()
+            // Lowest priority first: track covers -> album covers -> artist source covers -> enriched portraits
+            lib.tracks.forEach { track ->
+                val url = track.coverArtUrl?.takeIf { it.isNotBlank() } ?: return@forEach
+                val key = track.artist.trim().lowercase()
+                if (key.isNotBlank()) map.putIfAbsent(key, url)
+            }
+            lib.albums.forEach { album ->
+                val url = album.coverArtUrl?.takeIf { it.isNotBlank() } ?: return@forEach
+                val key = album.artist.trim().lowercase()
+                if (key.isNotBlank()) map[key] = url
+            }
+            lib.artists.forEach { artist ->
+                val url = artist.coverArtUrl?.takeIf { it.isNotBlank() } ?: return@forEach
+                val key = artist.name.trim().lowercase()
+                if (key.isNotBlank()) map[key] = url
+            }
+            enrichedList.forEach { entity ->
+                val url = entity.avatarUrl?.takeIf { it.isNotBlank() } ?: return@forEach
+                map[entity.artistKey] = url
+            }
+            map
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyMap())
+
+    private val requestedArtistAvatarKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val artistAvatarSemaphore = kotlinx.coroutines.sync.Semaphore(permits = 3)
+
     private val allMoodTagEntities = cacheDao.observeAllMoodTags()
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
@@ -561,6 +600,23 @@ class HeliumViewModel(
         }
     }
 
+    fun ensureArtistAvatarEnriched(artist: Artist) {
+        val prefs = preferences.value
+        if (!prefs.metadataEnrichEnabled || !prefs.enrichArtistInfoEnabled || prefs.offlineModeEnabled) return
+        val key = artist.name.trim().lowercase()
+        if (key.isBlank() || key == "未知艺术家" || key == "unknown artist") return
+        if (allArtistMetadataEntities.value.any { it.artistKey == key && !it.avatarUrl.isNullOrBlank() }) return
+        if (!requestedArtistAvatarKeys.add(key)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            artistAvatarSemaphore.acquire()
+            try {
+                metadataEnrichmentService.fetchArtistInfo(artist.name, prefs, forceRefresh = false)
+            } finally {
+                artistAvatarSemaphore.release()
+            }
+        }
+    }
+
     fun refreshCurrentArtistInfo() {
         val artist = _artistDetail.value.artist ?: return
         viewModelScope.launch {
@@ -887,6 +943,10 @@ class HeliumViewModel(
         viewModelScope.launch { configStore.setBluetoothLyricsEnabled(enabled) }
     }
 
+    fun setVivoOriginOsCardEnabled(enabled: Boolean) {
+        viewModelScope.launch { configStore.setVivoOriginOsCardEnabled(enabled) }
+    }
+
     fun setStreamCacheLimitMb(limitMb: Int) {
         viewModelScope.launch { configStore.setStreamCacheLimitMb(limitMb) }
     }
@@ -1193,22 +1253,25 @@ class HeliumViewModel(
     fun tagLibraryMoodsWithAi() {
         val prefs = preferences.value
         if (!prefs.hasDeepSeekConfigured) {
+            _moodTagError.value = "请先在「设置 → DeepSeek AI」中填写 API Key"
             showBanner("请先在设置中填写 DeepSeek API Key")
             return
         }
         if (_isTaggingMoods.value) return
         val libTracks = _libraryState.value.tracks
         if (libTracks.isEmpty()) {
+            _moodTagError.value = "曲库尚未加载完成或为空，请稍后刷新曲库再试"
             showBanner("曲库为空，暂无可打标曲目")
             return
         }
         viewModelScope.launch {
             _isTaggingMoods.value = true
+            _moodTagError.value = null
             val existingIds = cacheDao.getAllMoodTags().map { it.trackId }.toSet()
             val untagged = libTracks.filterNot { it.id in existingIds }.take(120)
             if (untagged.isEmpty()) {
                 _isTaggingMoods.value = false
-                showBanner("当前已加载的曲库均已完成 AI 情绪打标")
+                showBanner("当前已加载的曲库均已完成场景分类")
                 return@launch
             }
             val res = deepSeekService.tagLibraryMoods(
@@ -1227,9 +1290,12 @@ class HeliumViewModel(
                     )
                 }
                 cacheDao.upsertMoodTags(entities)
-                showBanner("已为 ${entities.size} 首歌曲写入本地情绪标签")
+                _moodTagError.value = null
+                showBanner("已为 ${entities.size} 首歌曲完成场景分类")
             }.onFailure { err ->
-                showBanner("情绪打标失败：${err.message}")
+                val msg = err.message ?: "请求异常，请查看诊断日志"
+                _moodTagError.value = msg
+                showBanner("场景分类失败：$msg")
             }
             _isTaggingMoods.value = false
         }
@@ -1278,7 +1344,6 @@ class HeliumViewModel(
     fun setPlayerCoverStyle(style: com.helium.musicplayer.core.model.PlayerCoverStyle) {
         viewModelScope.launch {
             configStore.setPlayerCoverStyle(style)
-            showBanner("播放页已切换为「${style.label}」")
         }
     }
 
@@ -1298,6 +1363,7 @@ class HeliumViewModel(
     fun clearMoodTags() {
         viewModelScope.launch(Dispatchers.IO) {
             cacheDao.clearAllMoodTags()
+            _moodTagError.value = null
             showBanner("已清空本地场景分类标签")
         }
     }
@@ -1364,6 +1430,7 @@ class HeliumViewModel(
 
     fun clearMetadataEnrichCache() {
         viewModelScope.launch {
+            requestedArtistAvatarKeys.clear()
             metadataEnrichmentService.clearAllEnrichedCache()
             playbackController.clearEnrichedCache()
             showBanner("已清空公开接口补全的封面、歌词与歌手简介缓存")

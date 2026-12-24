@@ -248,7 +248,9 @@ fun ArtistDetailScreen(
             if (artist != null) {
                 item {
                     val enrichment = state.enrichment
-                    val avatarUrl = enrichment?.avatarUrl?.takeIf { it.isNotBlank() } ?: artist.coverArtUrl
+                    val avatarUrl = enrichment?.avatarUrl?.takeIf { it.isNotBlank() }
+                        ?: artist.coverArtUrl?.takeIf { it.isNotBlank() }
+                        ?: state.albums.firstOrNull { !it.coverArtUrl.isNullOrBlank() }?.coverArtUrl
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()

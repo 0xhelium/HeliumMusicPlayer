@@ -56,6 +56,7 @@ import com.moriafly.salt.ui.UnstableSaltUiApi
 fun SearchScreen(
     state: SearchUiState,
     searchHistory: List<String> = emptyList(),
+    artistAvatarMap: Map<String, String> = emptyMap(),
     currentTrackId: String?,
     activeDownloads: Map<String, Float>,
     onBack: () -> Unit = {},
@@ -296,9 +297,21 @@ fun SearchScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable { onOpenArtist(artist) }
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    val avatarUrl = artistAvatarMap[artist.name.trim().lowercase()]
+                                        ?: artist.coverArtUrl?.takeIf { it.isNotBlank() }
+                                    if (!avatarUrl.isNullOrBlank()) {
+                                        CoverArt(
+                                            url = avatarUrl,
+                                            cacheKey = "artist_avatar:${artist.name.trim().lowercase()}",
+                                            contentDescription = artist.name,
+                                            cornerRadius = 20.dp,
+                                            modifier = Modifier.size(40.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                    }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = artist.name,

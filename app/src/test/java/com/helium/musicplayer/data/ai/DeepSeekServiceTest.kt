@@ -316,4 +316,63 @@ class DeepSeekServiceTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun parsePlaylistResponse_handlesTruncatedJsonStringIdxNullFieldsAndThinkBlocks() {
+        val service = DeepSeekService(OkHttpClient())
+        val candidates = (1..10).map { makeTrack(it) }
+
+        // Case 1: <think> block + string idx + null description + null reason
+        val withThinkAndStrings = """
+            <think>让我先思考一下500首歌里的最佳组合...</think>
+            好的，这是结果：
+            ```json
+            {
+              "title": "夜行漫步",
+              "description": null,
+              "moodTag": null,
+              "picks": [
+                {"idx": "[1]", "reason": null},
+                {"index": "4", "reason": "旋律舒适"}
+              ]
+            }
+            ```
+        """.trimIndent()
+        val res1 = service.parsePlaylistResponse(withThinkAndStrings, candidates)
+        assertEquals("夜行漫步", res1.title)
+        assertEquals(2, res1.picks.size)
+        assertEquals("nav:s1", res1.picks[0].track.id)
+        assertEquals("nav:s4", res1.picks[1].track.id)
+
+        // Case 2: Truncated mid-array JSON (finish_reason=length)
+        val truncated = """
+            {"title":"截断恢复测试","description":"自动挽救","moodTag":"深夜","picks":[{"idx":2,"reason":"好听"},{"idx":7,"reason":"耐听"},{"idx":9,"reas
+        """.trimIndent()
+        val res2 = service.parsePlaylistResponse(truncated, candidates)
+        assertEquals("截断恢复测试", res2.title)
+        assertEquals(2, res2.picks.size)
+        assertEquals("nav:s2", res2.picks[0].track.id)
+        assertEquals("nav:s7", res2.picks[1].track.id)
+    }
+
+    @Test
+    fun parseMoodTagsResponse_handlesSynonymsMapShapeAndTruncatedOutput() {
+        val service = DeepSeekService(OkHttpClient())
+        val batch = (1..4).map { makeTrack(it) }
+
+        val synonymMap = """
+            {"1": ["深夜微醺", "纯音乐"], "2": "怀旧老歌、运动提神"}
+        """.trimIndent()
+        val r1 = service.parseMoodTagsResponse(synonymMap, batch)
+        assertEquals(listOf("深夜", "器乐"), r1["nav:s1"])
+        assertEquals(listOf("复古", "高燃"), r1["nav:s2"])
+
+        val truncated = """
+            {"items":[{"idx":1,"tags":["治愈"]},{"idx":"3","tags":["专注","通勤"]},{"idx":4,"ta
+        """.trimIndent()
+        val r2 = service.parseMoodTagsResponse(truncated, batch)
+        assertEquals(listOf("治愈"), r2["nav:s1"])
+        assertEquals(listOf("专注", "通勤"), r2["nav:s3"])
+    }
 }
+

@@ -117,6 +117,7 @@ fun SettingsScreen(
     onToggleDynamicPlayerBg: (Boolean) -> Unit,
     onSelectReplayGainMode: (ReplayGainMode) -> Unit,
     onToggleBluetoothLyrics: (Boolean) -> Unit,
+    onToggleVivoOriginOsCard: (Boolean) -> Unit = {},
     onToggleOfflineMode: (Boolean) -> Unit,
     onToggleAutoplay: (Boolean) -> Unit,
     onSelectCrossfadeSec: (Int) -> Unit,
@@ -508,6 +509,19 @@ fun SettingsScreen(
                 iconPainter = rememberVectorPainter(Icons.Rounded.DeleteSweep),
                 arrowType = ItemArrowType.None
             )
+            ItemDivider()
+            var showAiLogsDialog by remember { mutableStateOf(false) }
+            Item(
+                onClick = { showAiLogsDialog = true },
+                text = "查看 AI 调用诊断日志",
+                sub = "排查 DeepSeek 歌单生成或场景分类报错、查看原始返回与复制日志",
+                iconPainter = rememberVectorPainter(Icons.Rounded.AutoAwesome)
+            )
+            if (showAiLogsDialog) {
+                com.helium.musicplayer.ui.components.AiDiagnosticsLogDialog(
+                    onDismiss = { showAiLogsDialog = false }
+                )
+            }
         }
 
         ItemOuterTitle(text = "多主题与播放页外观")
@@ -694,6 +708,13 @@ fun SettingsScreen(
                 onChange = onToggleBluetoothLyrics,
                 text = "蓝牙 / 车载歌词推送",
                 sub = "播放同步歌词时通过媒体元数据向蓝牙耳机或车机推送实时歌词"
+            )
+            ItemDivider()
+            ItemSwitcher(
+                state = preferences.vivoOriginOsCardEnabled,
+                onChange = onToggleVivoOriginOsCard,
+                text = "vivo 原子随身听 / 原子岛适配",
+                sub = "通过 vivo 私有协作协议同步歌词、当前队列、收藏与循环模式（vivo/iQOO 推荐开启）"
             )
         }
 

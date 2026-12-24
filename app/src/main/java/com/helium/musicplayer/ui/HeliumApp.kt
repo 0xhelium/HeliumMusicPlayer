@@ -127,6 +127,8 @@ fun HeliumApp(viewModel: HeliumViewModel) {
     val moodTagBuckets by viewModel.moodTagBuckets.collectAsStateWithLifecycle()
     val taggedTrackCount by viewModel.taggedTrackCount.collectAsStateWithLifecycle()
     val isTaggingMoods by viewModel.isTaggingMoods.collectAsStateWithLifecycle()
+    val moodTagError by viewModel.moodTagError.collectAsStateWithLifecycle()
+    val artistAvatarMap by viewModel.artistAvatarMap.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
 
     var currentTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
@@ -277,6 +279,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                 SubRoute.Search -> SearchScreen(
                                     state = searchState,
                                     searchHistory = preferences.searchHistory,
+                                    artistAvatarMap = artistAvatarMap,
                                     currentTrackId = playbackState.currentTrack?.id,
                                     activeDownloads = activeDownloads,
                                     onBack = { popRoute() },
@@ -324,6 +327,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     onToggleDynamicPlayerBg = { viewModel.setDynamicPlayerBackground(it) },
                                     onSelectReplayGainMode = { viewModel.setReplayGainMode(it) },
                                     onToggleBluetoothLyrics = { viewModel.setBluetoothLyricsEnabled(it) },
+                                    onToggleVivoOriginOsCard = { viewModel.setVivoOriginOsCardEnabled(it) },
                                     onToggleOfflineMode = { viewModel.setOfflineModeEnabled(it) },
                                     onToggleAutoplay = { viewModel.setAutoplayEnabled(it) },
                                     onSelectCrossfadeSec = { viewModel.setCrossfadeDurationSec(it) },
@@ -435,6 +439,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                         moodTagBuckets = moodTagBuckets,
                                         taggedTrackCount = taggedTrackCount,
                                         isTaggingMoods = isTaggingMoods,
+                                        moodTagError = moodTagError,
                                         currentTrackId = playbackState.currentTrack?.id,
                                         onOpenSearch = { pushRoute(SubRoute.Search) },
                                         onOpenSettings = { pushRoute(SubRoute.Settings) },
@@ -474,11 +479,13 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                         preferences = preferences,
                                         libraryState = libraryState,
                                         moodTagBuckets = moodTagBuckets,
+                                        artistAvatarMap = artistAvatarMap,
                                         currentTrackId = playbackState.currentTrack?.id,
                                         activeDownloads = activeDownloads,
                                         writablePlaylistSources = viewModel.getWritablePlaylistSources(),
                                         hasLocalAudioPermission = hasLocalAudioPermission,
                                         onOpenSearch = { pushRoute(SubRoute.Search) },
+                                        onEnsureArtistAvatar = { viewModel.ensureArtistAvatarEnriched(it) },
                                         onRequestLocalPermission = { requestPermissions() },
                                         onRefresh = { viewModel.refreshLibrary(clearLocalCache = true) },
                                         onLoadMoreTracks = { viewModel.loadMoreTracks() },

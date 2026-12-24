@@ -5,15 +5,28 @@ import com.helium.musicplayer.core.model.Track
 import com.helium.musicplayer.data.ListeningStatsSummary
 import com.helium.musicplayer.data.db.PlayHistoryEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 data class AiTrackPick(
@@ -36,24 +49,66 @@ data class AiListeningInsight(
     val windowDays: Int
 )
 
+data class AiDiagnosticEntry(
+    val timestampMs: Long = System.currentTimeMillis(),
+    val task: String,
+    val model: String,
+    val endpoint: String,
+    val success: Boolean,
+    val httpCode: Int? = null,
+    val finishReason: String? = null,
+    val promptChars: Int = 0,
+    val itemCount: Int = 0,
+    val summary: String,
+    val rawSnippet: String = ""
+) {
+    fun formatText(): String {
+        val timeStr = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(timestampMs))
+        return buildString {
+            append("[$timeStr] ${if (success) "OK" else "ERR"} · $task")
+            append(" | model=$model")
+            if (httpCode != null) append(" | HTTP $httpCode")
+            if (!finishReason.isNullOrBlank()) append(" | finish=$finishReason")
+            if (itemCount > 0) append(" | tracks=$itemCount")
+            if (promptChars > 0) append(" | prompt=${promptChars}c")
+            appendLine()
+            appendLine("endpoint: $endpoint")
+            appendLine("result: $summary")
+            if (rawSnippet.isNotBlank()) {
+                appendLine("raw: ${rawSnippet.take(1200)}")
+            }
+        }.trim()
+    }
+}
+
 class DeepSeekService(baseHttpClient: OkHttpClient) {
 
     private val httpClient: OkHttpClient = baseHttpClient.newBuilder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(180, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
+        coerceInputValues = true
         encodeDefaults = false
     }
+
+    private data class CompletionResult(
+        val content: String,
+        val reasoningContent: String?,
+        val finishReason: String?,
+        val httpCode: Int,
+        val endpoint: String
+    )
 
     @Serializable
     private data class ChatMessage(
         val role: String,
-        val content: String
+        val content: String? = null,
+        val reasoning_content: String? = null
     )
 
     @Serializable
@@ -72,7 +127,8 @@ class DeepSeekService(baseHttpClient: OkHttpClient) {
 
     @Serializable
     private data class ChatCompletionChoice(
-        val message: ChatMessage? = null
+        val message: ChatMessage? = null,
+        val finish_reason: String? = null
     )
 
     @Serializable
@@ -88,45 +144,20 @@ class DeepSeekService(baseHttpClient: OkHttpClient) {
     )
 
     @Serializable
-    private data class PlaylistPickDto(
-        val idx: Int,
-        val reason: String = ""
-    )
-
-    @Serializable
-    private data class PlaylistPayloadDto(
-        val title: String = "AI 定制歌单",
-        val description: String = "",
-        val moodTag: String = "专属推荐",
-        val picks: List<PlaylistPickDto> = emptyList()
-    )
-
-    @Serializable
     private data class InsightPayloadDto(
-        val personaTag: String = "音乐漫游者",
-        val summary: String = ""
+        val personaTag: String? = "音乐漫游者",
+        val summary: String? = ""
     )
 
     @Serializable
     private data class LyricTranslationItemDto(
         val i: Int,
-        val zh: String = ""
+        val zh: String? = ""
     )
 
     @Serializable
     private data class LyricTranslationPayloadDto(
         val lines: List<LyricTranslationItemDto> = emptyList()
-    )
-
-    @Serializable
-    private data class MoodTagItemDto(
-        val idx: Int,
-        val tags: List<String> = emptyList()
-    )
-
-    @Serializable
-    private data class MoodTagPayloadDto(
-        val items: List<MoodTagItemDto> = emptyList()
     )
 
     suspend fun testConnection(
@@ -138,16 +169,17 @@ class DeepSeekService(baseHttpClient: OkHttpClient) {
             val cleanKey = apiKey.trim()
             require(cleanKey.isNotBlank()) { "请先填写 DeepSeek API Key" }
             val cleanModel = model.trim().ifBlank { "deepseek-chat" }
-            val reply = sendChatCompletion(
+            val res = sendChatCompletion(
+                task = "连接测试",
                 apiKey = cleanKey,
                 baseUrl = baseUrl,
                 model = cleanModel,
                 systemPrompt = "You are a connectivity checker.",
                 userPrompt = "Reply with OK",
-                maxTokens = 16,
+                maxTokens = 32,
                 requireJson = false
             )
-            "连接成功（$cleanModel）：${reply.trim().take(24).ifBlank { "OK" }}"
+            "连接成功（$cleanModel）：${res.content.trim().take(24).ifBlank { "OK" }}"
         }
     }
 
@@ -162,6 +194,8 @@ class DeepSeekService(baseHttpClient: OkHttpClient) {
         targetCount: Int = 25,
         candidateLimit: Int = 450
     ): Result<AiGeneratedPlaylist> = withContext(Dispatchers.IO) {
+        val cleanModel = model.trim().ifBlank { "deepseek-chat" }
+        val endpoint = resolveChatCompletionsUrl(baseUrl)
         runCatching {
             val cleanKey = apiKey.trim()
             require(cleanKey.isNotBlank()) { "请先在「设置 → AI 智能歌单 (DeepSeek)」中填写 API Key" }
@@ -183,15 +217,15 @@ class DeepSeekService(baseHttpClient: OkHttpClient) {
                 你是专业的私人音乐策展人。用户拥有自己的私人音乐库（Navidrome/本地）。
                 你的任务是根据用户的听歌画像${if (scene.isNotEmpty()) "和指定的场景需求" else ""}，严格从下方【曲库候选列表】中挑选 $desiredCount 首最契合、流畅且有惊喜感的歌曲组成一张歌单。
                 规则：
-                1. 只能挑选候选列表中存在的编号 idx（从 1 到 ${candidates.size} 的整数），严禁编造列表之外的歌曲，严禁重复 idx。
-                2. 兼顾「常听熟悉感」与「同审美延伸发现」（不要全选同一位歌手的歌，控制单歌手占比，让听感起承转合更自然）。
-                3. 必须严格输出合法 JSON，字段如下：
+                1. 只能挑选候选列表中存在的整数编号 idx（从 1 到 ${candidates.size}），严禁编造列表之外的歌曲，严禁重复 idx。
+                2. 兼顾「常听熟悉感」与「同审美延伸发现」（不要全选同一位歌手的歌，控制单歌手占比）。
+                3. 只输出纯 JSON 对象（不要任何 Markdown 代码块或额外解释），格式如下：
                    {
-                     "title": "有画面感的简短中文歌单标题（不超过14字）",
-                     "description": "1~2句贴合用户口味与氛围的歌单简介",
-                     "moodTag": "2~4字氛围标签（如：深夜微醺、专注心流、宝藏拾遗）",
+                     "title": "简短中文歌单标题（不超过14字）",
+                     "description": "1~2句贴合氛围的歌单简介",
+                     "moodTag": "2~4字氛围标签",
                      "picks": [
-                       { "idx": 1, "reason": "一句话入选理由（不超过24字）" }
+                       { "idx": 1, "reason": "一句话理由（不超过18字）" }
                      ]
                    }
             """.trimIndent()
@@ -213,21 +247,68 @@ class DeepSeekService(baseHttpClient: OkHttpClient) {
                 append(catalogLines)
             }
 
-            val raw = sendChatCompletion(
+            val comp = sendChatCompletion(
+                task = "AI智能歌单(${candidates.size}首)",
                 apiKey = cleanKey,
                 baseUrl = baseUrl,
-                model = model.trim().ifBlank { "deepseek-chat" },
+                model = cleanModel,
                 systemPrompt = systemPrompt,
                 userPrompt = userPrompt,
-                maxTokens = 2600,
-                requireJson = true
+                maxTokens = 4096,
+                requireJson = true,
+                itemCount = candidates.size
             )
 
-            parsePlaylistResponse(
-                rawJson = raw,
-                candidates = candidates,
-                scenePrompt = scene.takeIf { it.isNotEmpty() }
+            val parsed = try {
+                parsePlaylistResponse(
+                    rawJson = comp.content,
+                    candidates = candidates,
+                    scenePrompt = scene.takeIf { it.isNotEmpty() }
+                )
+            } catch (e: Exception) {
+                recordLog(
+                    AiDiagnosticEntry(
+                        task = "AI智能歌单解析(${candidates.size}首)",
+                        model = cleanModel,
+                        endpoint = comp.endpoint,
+                        success = false,
+                        httpCode = comp.httpCode,
+                        finishReason = comp.finishReason,
+                        promptChars = systemPrompt.length + userPrompt.length,
+                        itemCount = candidates.size,
+                        summary = "JSON解析失败: ${e.message}",
+                        rawSnippet = comp.content
+                    )
+                )
+                throw IOException("解析 AI 返回结果失败（可点下方「查看诊断日志」排查）：${e.message}", e)
+            }
+
+            recordLog(
+                AiDiagnosticEntry(
+                    task = "AI智能歌单(${candidates.size}首)",
+                    model = cleanModel,
+                    endpoint = comp.endpoint,
+                    success = true,
+                    httpCode = comp.httpCode,
+                    finishReason = comp.finishReason,
+                    promptChars = systemPrompt.length + userPrompt.length,
+                    itemCount = candidates.size,
+                    summary = "成功生成「${parsed.title}」(${parsed.picks.size}首)"
+                )
             )
+            parsed
+        }.onFailure { err ->
+            if (err !is IOException || err.message?.contains("查看诊断日志") != true) {
+                recordLog(
+                    AiDiagnosticEntry(
+                        task = "AI智能歌单",
+                        model = cleanModel,
+                        endpoint = endpoint,
+                        success = false,
+                        summary = err.message ?: err.javaClass.simpleName
+                    )
+                )
+            }
         }
     }
 
@@ -264,21 +345,22 @@ class DeepSeekService(baseHttpClient: OkHttpClient) {
                 appendLine(profile)
             }
 
-            val raw = sendChatCompletion(
+            val comp = sendChatCompletion(
+                task = "听歌点评",
                 apiKey = cleanKey,
                 baseUrl = baseUrl,
                 model = model.trim().ifBlank { "deepseek-chat" },
                 systemPrompt = systemPrompt,
                 userPrompt = userPrompt,
-                maxTokens = 400,
+                maxTokens = 600,
                 requireJson = true
             )
 
-            val cleaned = extractJsonObject(raw)
+            val cleaned = extractJsonObject(comp.content)
             val dto = json.decodeFromString(InsightPayloadDto.serializer(), cleaned)
             AiListeningInsight(
-                personaTag = dto.personaTag.ifBlank { "音乐漫游者" },
-                summary = dto.summary.ifBlank { "你的听歌口味兼具耐听与探索感。" },
+                personaTag = dto.personaTag.orEmpty().ifBlank { "音乐漫游者" },
+                summary = dto.summary.orEmpty().ifBlank { "你的听歌口味兼具耐听与探索感。" },
                 windowDays = stats.windowDays
             )
         }
@@ -307,7 +389,6 @@ class DeepSeekService(baseHttpClient: OkHttpClient) {
                 history = history,
                 maxCandidates = candidateLimit.coerceIn(100, 500)
             )
-            // Always ensure currently picked tracks are present at the front of the pool
             val merged = LinkedHashMap<String, Track>()
             currentPlaylist.picks.forEach { merged[it.track.id] = it.track }
             basePool.forEach { merged.putIfAbsent(it.id, it) }
@@ -325,12 +406,12 @@ class DeepSeekService(baseHttpClient: OkHttpClient) {
             val systemPrompt = """
                 你是私人音乐策展人。用户对刚刚生成的歌单提出了【增量微调意见】。
                 请保留符合用户要求的原曲目，替换掉不符合微调要求的曲目，严格从【曲库候选列表】中输出调整后的 $targetCount 首歌曲。
-                规则：只能使用候选列表里存在的编号 idx（1..${candidates.size}），不重复，严格输出 JSON：
+                规则：只能使用候选列表里存在的整数编号 idx（1..${candidates.size}），不重复，只输出纯 JSON：
                 {
                   "title": "微调后的简短中文标题（不超过14字）",
                   "description": "1~2句贴合微调后的简介",
                   "moodTag": "2~4字氛围标签",
-                  "picks": [ { "idx": 1, "reason": "一句话推荐理由（不超过24字）" } ]
+                  "picks": [ { "idx": 1, "reason": "一句话推荐理由（不超过18字）" } ]
                 }
             """.trimIndent()
 
@@ -345,17 +426,19 @@ class DeepSeekService(baseHttpClient: OkHttpClient) {
                 append(catalogLines)
             }
 
-            val raw = sendChatCompletion(
+            val comp = sendChatCompletion(
+                task = "歌单微调(${candidates.size}首)",
                 apiKey = cleanKey,
                 baseUrl = baseUrl,
                 model = model.trim().ifBlank { "deepseek-chat" },
                 systemPrompt = systemPrompt,
                 userPrompt = userPrompt,
-                maxTokens = 2600,
-                requireJson = true
+                maxTokens = 4096,
+                requireJson = true,
+                itemCount = candidates.size
             )
             parsePlaylistResponse(
-                rawJson = raw,
+                rawJson = comp.content,
                 candidates = candidates,
                 scenePrompt = instruction
             )
@@ -375,7 +458,6 @@ class DeepSeekService(baseHttpClient: OkHttpClient) {
             require(cleanKey.isNotBlank()) { "请先在设置中填写 DeepSeek API Key 才能使用 AI 翻译歌词" }
             require(lines.isNotEmpty()) { "当前歌曲暂无同步歌词" }
 
-            // Collect non-empty lines to translate (cap at 180 lines per song to stay fast & cheap)
             val indexedLines = lines.mapIndexedNotNull { idx, line ->
                 val text = line.text.trim()
                 if (text.isBlank()) null else idx to text
@@ -401,88 +483,184 @@ class DeepSeekService(baseHttpClient: OkHttpClient) {
                 }
             }
 
-            val raw = sendChatCompletion(
+            val comp = sendChatCompletion(
+                task = "歌词翻译",
                 apiKey = cleanKey,
                 baseUrl = baseUrl,
                 model = model.trim().ifBlank { "deepseek-chat" },
                 systemPrompt = systemPrompt,
                 userPrompt = userPrompt,
-                maxTokens = 3200,
-                requireJson = true
+                maxTokens = 4096,
+                requireJson = true,
+                itemCount = indexedLines.size
             )
-            val cleaned = extractJsonObject(raw)
+            val cleaned = extractJsonObject(comp.content)
             val dto = json.decodeFromString(LyricTranslationPayloadDto.serializer(), cleaned)
             val map = dto.lines
-                .filter { it.i in lines.indices && it.zh.isNotBlank() }
-                .associate { it.i to it.zh.trim() }
+                .filter { it.i in lines.indices && !it.zh.isNullOrBlank() }
+                .associate { it.i to it.zh.orEmpty().trim() }
             require(map.isNotEmpty()) { "歌词无需翻译或未返回有效译文" }
             map
         }
     }
 
+    /**
+     * Categorizes tracks into canonical mood/scene buckets in small reliable chunks (40 per request)
+     * so output never exceeds token limits or truncates JSON.
+     */
     suspend fun tagLibraryMoods(
         apiKey: String,
         baseUrl: String,
         model: String,
         tracks: List<Track>
     ): Result<Map<String, List<String>>> = withContext(Dispatchers.IO) {
+        val cleanModel = model.trim().ifBlank { "deepseek-chat" }
+        val endpoint = resolveChatCompletionsUrl(baseUrl)
         runCatching {
             val cleanKey = apiKey.trim()
             require(cleanKey.isNotBlank()) { "请先在设置中填写 DeepSeek API Key" }
-            val batch = tracks.take(120)
-            require(batch.isNotEmpty()) { "没有待打标的曲目" }
+            val totalBatch = tracks.take(120)
+            require(totalBatch.isNotEmpty()) { "没有待打标的曲目" }
 
-            val allowedSet = CANONICAL_MOOD_TAGS.toSet()
-            val systemPrompt = """
-                你是音乐情绪与场景分类专家。请为下方曲目列表中的每首歌分配 1~2 个最贴切的标签。
-                你只能从以下固定标签集合中选择：${CANONICAL_MOOD_TAGS.joinToString("、")}。
-                严格输出 JSON：
-                { "items": [ { "idx": 1, "tags": ["深夜", "治愈"] } ] }
-            """.trimIndent()
+            // Chunk into 40-track batches to avoid max_tokens truncation and timeout
+            val chunks = totalBatch.chunked(40)
+            val combinedResult = LinkedHashMap<String, List<String>>()
+            var lastError: Throwable? = null
 
-            val userPrompt = buildString {
-                appendLine("请为以下 ${batch.size} 首歌曲打标：")
-                batch.forEachIndexed { i, t ->
-                    append('[')
-                    append(i + 1)
-                    append("] ")
-                    append(t.title.take(36))
-                    append(" - ")
-                    append(t.artist.take(24))
-                    if (!t.genre.isNullOrBlank()) {
-                        append(" | ")
-                        append(t.genre.take(16))
+            for ((chunkIndex, chunk) in chunks.withIndex()) {
+                val chunkRes = runCatching {
+                    tagMoodChunk(
+                        apiKey = cleanKey,
+                        baseUrl = baseUrl,
+                        model = cleanModel,
+                        batch = chunk,
+                        chunkLabel = "${chunkIndex + 1}/${chunks.size}"
+                    )
+                }
+                chunkRes.onSuccess { partial ->
+                    combinedResult.putAll(partial)
+                }.onFailure { err ->
+                    lastError = err
+                    // If first chunk already failed with auth/network error, abort immediately
+                    if (combinedResult.isEmpty() && chunkIndex == 0) {
+                        throw err
                     }
-                    if (t.year != null && t.year > 1900) {
-                        append(" | ")
-                        append(t.year)
-                    }
-                    append('\n')
                 }
             }
 
-            val raw = sendChatCompletion(
-                apiKey = cleanKey,
-                baseUrl = baseUrl,
-                model = model.trim().ifBlank { "deepseek-chat" },
-                systemPrompt = systemPrompt,
-                userPrompt = userPrompt,
-                maxTokens = 2400,
-                requireJson = true
+            if (combinedResult.isEmpty()) {
+                throw lastError ?: IOException("AI 未返回有效场景分类标签，请查看诊断日志")
+            }
+            recordLog(
+                AiDiagnosticEntry(
+                    task = "场景电台分类(${totalBatch.size}首)",
+                    model = cleanModel,
+                    endpoint = endpoint,
+                    success = true,
+                    itemCount = totalBatch.size,
+                    summary = "成功分类 ${combinedResult.size}/${totalBatch.size} 首歌曲"
+                )
             )
-            val cleaned = extractJsonObject(raw)
-            val dto = json.decodeFromString(MoodTagPayloadDto.serializer(), cleaned)
-            val result = LinkedHashMap<String, List<String>>()
-            dto.items.forEach { item ->
-                val track = batch.getOrNull(item.idx - 1) ?: return@forEach
-                val valid = item.tags.map { it.trim() }.filter { it in allowedSet }.distinct().take(2)
-                if (valid.isNotEmpty()) {
-                    result[track.id] = valid
-                }
-            }
-            require(result.isNotEmpty()) { "AI 未返回有效情绪标签，请重试" }
-            result
+            combinedResult
+        }.onFailure { err ->
+            recordLog(
+                AiDiagnosticEntry(
+                    task = "场景电台分类",
+                    model = cleanModel,
+                    endpoint = endpoint,
+                    success = false,
+                    itemCount = tracks.size.coerceAtMost(120),
+                    summary = err.message ?: err.javaClass.simpleName
+                )
+            )
         }
+    }
+
+    private fun tagMoodChunk(
+        apiKey: String,
+        baseUrl: String,
+        model: String,
+        batch: List<Track>,
+        chunkLabel: String
+    ): Map<String, List<String>> {
+        val systemPrompt = """
+            你是音乐情绪与场景分类专家。请为下方曲目列表中的每首歌分配 1~2 个最贴切的标签。
+            只能从这 7 个标签中选择：${CANONICAL_MOOD_TAGS.joinToString("、")}。
+            只输出纯 JSON（不要任何解释或代码块）：
+            {"items":[{"idx":1,"tags":["深夜","治愈"]}]}
+        """.trimIndent()
+
+        val userPrompt = buildString {
+            appendLine("请为以下 ${batch.size} 首歌曲分配场景标签（每首 1~2 个）：")
+            batch.forEachIndexed { i, t ->
+                append('[')
+                append(i + 1)
+                append("] ")
+                append(t.title.take(32))
+                append(" - ")
+                append(t.artist.take(22))
+                if (!t.genre.isNullOrBlank()) {
+                    append(" | ")
+                    append(t.genre.take(14))
+                }
+                if (t.year != null && t.year > 1900) {
+                    append(" | ")
+                    append(t.year)
+                }
+                append('\n')
+            }
+        }
+
+        val comp = sendChatCompletion(
+            task = "场景分类批次 $chunkLabel",
+            apiKey = apiKey,
+            baseUrl = baseUrl,
+            model = model,
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            maxTokens = 3000,
+            requireJson = true,
+            itemCount = batch.size
+        )
+
+        val parsed = try {
+            parseMoodTagsResponse(comp.content, batch)
+        } catch (e: Exception) {
+            recordLog(
+                AiDiagnosticEntry(
+                    task = "场景分类解析 $chunkLabel",
+                    model = model,
+                    endpoint = comp.endpoint,
+                    success = false,
+                    httpCode = comp.httpCode,
+                    finishReason = comp.finishReason,
+                    promptChars = systemPrompt.length + userPrompt.length,
+                    itemCount = batch.size,
+                    summary = "解析失败: ${e.message}",
+                    rawSnippet = comp.content
+                )
+            )
+            throw IOException("场景分类返回解析失败：${e.message}", e)
+        }
+
+        if (parsed.isEmpty()) {
+            recordLog(
+                AiDiagnosticEntry(
+                    task = "场景分类解析 $chunkLabel",
+                    model = model,
+                    endpoint = comp.endpoint,
+                    success = false,
+                    httpCode = comp.httpCode,
+                    finishReason = comp.finishReason,
+                    promptChars = systemPrompt.length + userPrompt.length,
+                    itemCount = batch.size,
+                    summary = "解析后无有效标签（可能是编号或标签名不匹配）",
+                    rawSnippet = comp.content
+                )
+            )
+            throw IOException("AI 返回内容中未匹配到有效场景标签（可查看诊断日志）")
+        }
+        return parsed
     }
 
     fun encodeTranslationsMap(map: Map<Int, String>): String {
@@ -502,86 +680,419 @@ class DeepSeekService(baseHttpClient: OkHttpClient) {
         candidates: List<Track>,
         scenePrompt: String? = null
     ): AiGeneratedPlaylist {
-        val cleaned = extractJsonObject(rawJson)
-        val payload = json.decodeFromString(PlaylistPayloadDto.serializer(), cleaned)
+        val cleaned = extractJsonObjectOrArray(rawJson)
+        var title = "AI 专属歌单"
+        var description = "基于你的私人曲库与听歌习惯智能策划"
+        var moodTag = "AI 定制"
+        val rawPicks = mutableListOf<Pair<Int, String>>()
+
+        val rootElement = runCatching { json.parseToJsonElement(cleaned) }.getOrNull()
+        when (rootElement) {
+            is JsonObject -> {
+                rootElement.stringField("title", "name", "playlistTitle")?.let { title = it }
+                rootElement.stringField("description", "desc", "summary")?.let { description = it }
+                rootElement.stringField("moodTag", "mood", "tag", "mood_tag")?.let { moodTag = it }
+
+                val picksArray = rootElement.arrayField("picks", "tracks", "songs", "items", "list", "playlist")
+                picksArray?.forEach { elem ->
+                    extractPickFromElement(elem)?.let { rawPicks += it }
+                }
+            }
+            is JsonArray -> {
+                rootElement.forEach { elem ->
+                    extractPickFromElement(elem)?.let { rawPicks += it }
+                }
+            }
+            else -> {
+                // Fallback recovery for truncated JSON responses (e.g. finish_reason=length)
+                recoverTruncatedPlaylist(cleaned).let { (recTitle, recDesc, recMood, recPicks) ->
+                    recTitle?.let { title = it }
+                    recDesc?.let { description = it }
+                    recMood?.let { moodTag = it }
+                    rawPicks.addAll(recPicks)
+                }
+            }
+        }
+
+        // Secondary recovery if JSON parsed as object/array but picks were empty due to non-standard structure
+        if (rawPicks.isEmpty()) {
+            recoverTruncatedPlaylist(cleaned).let { (recTitle, recDesc, recMood, recPicks) ->
+                if (title == "AI 专属歌单" && recTitle != null) title = recTitle
+                if (description.startsWith("基于你的私人") && recDesc != null) description = recDesc
+                if (moodTag == "AI 定制" && recMood != null) moodTag = recMood
+                rawPicks.addAll(recPicks)
+            }
+        }
+
         val seenIds = HashSet<String>()
-        val mapped = payload.picks.mapNotNull { pick ->
-            val zeroBased = pick.idx - 1
+        val mapped = rawPicks.mapNotNull { (idx, reason) ->
+            val zeroBased = idx - 1
             val track = candidates.getOrNull(zeroBased) ?: return@mapNotNull null
             if (!seenIds.add(track.id)) return@mapNotNull null
             AiTrackPick(
                 track = track,
-                reason = pick.reason.trim().ifBlank { "契合你的常听品味" }
+                reason = reason.trim().ifBlank { "契合你的常听品味" }
             )
         }
-        require(mapped.isNotEmpty()) { "AI 未返回有效曲目编号，请稍后重试" }
+        require(mapped.isNotEmpty()) {
+            "AI 返回内容中未找到有效曲目编号（原始片段：${cleaned.take(120).replace('\n', ' ')}）"
+        }
         return AiGeneratedPlaylist(
-            title = payload.title.trim().ifBlank { "AI 专属歌单" },
-            description = payload.description.trim().ifBlank { "基于你的私人曲库与听歌习惯智能策划" },
-            moodTag = payload.moodTag.trim().ifBlank { "AI 定制" },
+            title = title.trim().ifBlank { "AI 专属歌单" },
+            description = description.trim().ifBlank { "基于你的私人曲库与听歌习惯智能策划" },
+            moodTag = moodTag.trim().ifBlank { "AI 定制" },
             picks = mapped,
             candidatePoolSize = candidates.size,
             scenePrompt = scenePrompt
         )
     }
 
+    internal fun parseMoodTagsResponse(
+        rawJson: String,
+        batch: List<Track>
+    ): Map<String, List<String>> {
+        val cleaned = extractJsonObjectOrArray(rawJson)
+        val rawItems = mutableListOf<Pair<Int, List<String>>>()
+
+        val rootElement = runCatching { json.parseToJsonElement(cleaned) }.getOrNull()
+        when (rootElement) {
+            is JsonObject -> {
+                val arr = rootElement.arrayField("items", "tracks", "songs", "results", "list", "data")
+                if (arr != null) {
+                    arr.forEach { elem -> extractMoodItemFromElement(elem)?.let { rawItems += it } }
+                } else {
+                    // Support map shape like {"1": ["深夜"], "2": ["治愈"]}
+                    rootElement.entries.forEach { (k, v) ->
+                        val idx = parseFlexibleInt(k) ?: return@forEach
+                        val tags = extractTagsList(v)
+                        if (tags.isNotEmpty()) rawItems += idx to tags
+                    }
+                }
+            }
+            is JsonArray -> {
+                rootElement.forEach { elem -> extractMoodItemFromElement(elem)?.let { rawItems += it } }
+            }
+            else -> {
+                rawItems.addAll(recoverTruncatedMoodItems(cleaned))
+            }
+        }
+
+        if (rawItems.isEmpty()) {
+            rawItems.addAll(recoverTruncatedMoodItems(cleaned))
+        }
+
+        val result = LinkedHashMap<String, List<String>>()
+        rawItems.forEach { (idx, tags) ->
+            val track = batch.getOrNull(idx - 1) ?: return@forEach
+            val normalized = tags.mapNotNull { normalizeMoodTag(it) }.distinct().take(2)
+            if (normalized.isNotEmpty()) {
+                result[track.id] = normalized
+            }
+        }
+        return result
+    }
+
+    private fun extractPickFromElement(elem: JsonElement): Pair<Int, String>? {
+        return when (elem) {
+            is JsonPrimitive -> {
+                val idx = parseFlexibleInt(elem.contentOrNull) ?: return null
+                idx to ""
+            }
+            is JsonObject -> {
+                val idxVal = elem["idx"] ?: elem["index"] ?: elem["id"] ?: elem["no"] ?: elem["number"]
+                val idx = (idxVal as? JsonPrimitive)?.let { it.intOrNull ?: parseFlexibleInt(it.contentOrNull) }
+                    ?: return null
+                val reason = elem.stringField("reason", "comment", "why", "desc").orEmpty()
+                idx to reason
+            }
+            else -> null
+        }
+    }
+
+    private fun extractMoodItemFromElement(elem: JsonElement): Pair<Int, List<String>>? {
+        if (elem !is JsonObject) return null
+        val idxVal = elem["idx"] ?: elem["index"] ?: elem["id"] ?: elem["no"] ?: elem["i"]
+        val idx = (idxVal as? JsonPrimitive)?.let { it.intOrNull ?: parseFlexibleInt(it.contentOrNull) }
+            ?: return null
+        val tagsElem = elem["tags"] ?: elem["moods"] ?: elem["scenes"] ?: elem["tag"] ?: elem["mood"]
+        val tags = extractTagsList(tagsElem)
+        return if (tags.isNotEmpty()) idx to tags else null
+    }
+
+    private fun extractTagsList(elem: JsonElement?): List<String> {
+        return when (elem) {
+            is JsonArray -> elem.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }.filter { it.isNotEmpty() }
+            is JsonPrimitive -> elem.contentOrNull.orEmpty()
+                .split(',', '、', '/', '，', ';', ' ')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            else -> emptyList()
+        }
+    }
+
+    private fun recoverTruncatedPlaylist(text: String): Quadruple<String?, String?, String?, List<Pair<Int, String>>> {
+        val title = Regex("\"title\"\\s*:\\s*\"([^\"]+)\"").find(text)?.groupValues?.getOrNull(1)
+        val desc = Regex("\"description\"\\s*:\\s*\"([^\"]+)\"").find(text)?.groupValues?.getOrNull(1)
+        val mood = Regex("\"moodTag\"\\s*:\\s*\"([^\"]+)\"").find(text)?.groupValues?.getOrNull(1)
+        val picks = mutableListOf<Pair<Int, String>>()
+        val objRegex = Regex("\\{[^{}]*\"(?:idx|index|id)\"\\s*:\\s*\"?\\[?(\\d+)\\]?\"?[^{}]*\\}")
+        val reasonRegex = Regex("\"reason\"\\s*:\\s*\"([^\"]*)\"")
+        objRegex.findAll(text).forEach { m ->
+            val idx = m.groupValues[1].toIntOrNull() ?: return@forEach
+            val reason = reasonRegex.find(m.value)?.groupValues?.getOrNull(1).orEmpty()
+            picks += idx to reason
+        }
+        return Quadruple(title, desc, mood, picks)
+    }
+
+    private fun recoverTruncatedMoodItems(text: String): List<Pair<Int, List<String>>> {
+        val items = mutableListOf<Pair<Int, List<String>>>()
+        val objRegex = Regex("\\{[^{}]*\"(?:idx|index|id|i)\"\\s*:\\s*\"?\\[?(\\d+)\\]?\"?[^{}]*\"(?:tags|moods|scenes)\"\\s*:\\s*\\[([^\\]]*)\\][^{}]*\\}")
+        objRegex.findAll(text).forEach { m ->
+            val idx = m.groupValues[1].toIntOrNull() ?: return@forEach
+            val tagsRaw = m.groupValues[2]
+            val tags = Regex("\"([^\"]+)\"").findAll(tagsRaw).map { it.groupValues[1].trim() }.toList()
+            if (tags.isNotEmpty()) items += idx to tags
+        }
+        return items
+    }
+
+    private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+    private fun JsonObject.stringField(vararg keys: String): String? {
+        for (key in keys) {
+            val v = (this[key] as? JsonPrimitive)?.contentOrNull?.trim()
+            if (!v.isNullOrBlank() && !v.equals("null", ignoreCase = true)) return v
+        }
+        return null
+    }
+
+    private fun JsonObject.arrayField(vararg keys: String): JsonArray? {
+        for (key in keys) {
+            val arr = this[key] as? JsonArray
+            if (arr != null) return arr
+        }
+        return null
+    }
+
     private fun sendChatCompletion(
+        task: String,
         apiKey: String,
         baseUrl: String,
         model: String,
         systemPrompt: String,
         userPrompt: String,
         maxTokens: Int,
-        requireJson: Boolean
-    ): String {
+        requireJson: Boolean,
+        itemCount: Int = 0
+    ): CompletionResult {
         val endpoint = resolveChatCompletionsUrl(baseUrl)
-        val isReasoner = model.contains("reasoner", ignoreCase = true)
-        val reqObj = ChatCompletionRequest(
-            model = model,
-            messages = listOf(
-                ChatMessage(role = "system", content = systemPrompt),
-                ChatMessage(role = "user", content = userPrompt)
-            ),
-            temperature = if (isReasoner) null else 0.7,
-            max_tokens = maxTokens,
-            response_format = if (requireJson && !isReasoner) ResponseFormat("json_object") else null
-        )
-        val bodyStr = json.encodeToString(ChatCompletionRequest.serializer(), reqObj)
-        val request = Request.Builder()
-            .url(endpoint)
-            .header("Authorization", "Bearer $apiKey")
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json")
-            .post(bodyStr.toRequestBody(JSON_MEDIA_TYPE))
-            .build()
+        val isReasoner = isReasoningModel(model)
+        val effectiveMaxTokens = if (isReasoner) maxOf(maxTokens, 8192) else maxTokens
+        val promptChars = systemPrompt.length + userPrompt.length
 
-        httpClient.newCall(request).execute().use { response ->
-            val respBody = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                val errMsg = runCatching {
-                    json.decodeFromString(ChatCompletionResponse.serializer(), respBody).error?.message
-                }.getOrNull()
-                val hint = when (response.code) {
-                    401 -> "API Key 无效或已过期 (HTTP 401)"
-                    402 -> "DeepSeek 账户余额不足 (HTTP 402)"
-                    429 -> "请求过于频繁或额度受限 (HTTP 429)"
-                    else -> errMsg ?: "DeepSeek 接口异常 (HTTP ${response.code})"
+        fun executeRequest(useJsonFormat: Boolean): CompletionResult {
+            val reqObj = ChatCompletionRequest(
+                model = model,
+                messages = listOf(
+                    ChatMessage(role = "system", content = systemPrompt),
+                    ChatMessage(role = "user", content = userPrompt)
+                ),
+                temperature = if (isReasoner) null else 0.7,
+                max_tokens = effectiveMaxTokens,
+                response_format = if (useJsonFormat && !isReasoner) ResponseFormat("json_object") else null
+            )
+            val bodyStr = json.encodeToString(ChatCompletionRequest.serializer(), reqObj)
+            val request = Request.Builder()
+                .url(endpoint)
+                .header("Authorization", "Bearer $apiKey")
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json")
+                .post(bodyStr.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                val respBody = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val errMsg = runCatching {
+                        json.decodeFromString(ChatCompletionResponse.serializer(), respBody).error?.message
+                    }.getOrNull()
+
+                    // Auto-retry without response_format if custom/proxy endpoint rejects json_object
+                    if (response.code == 400 && useJsonFormat && !isReasoner) {
+                        recordLog(
+                            AiDiagnosticEntry(
+                                task = "$task (自动降级重试)",
+                                model = model,
+                                endpoint = endpoint,
+                                success = false,
+                                httpCode = response.code,
+                                promptChars = promptChars,
+                                itemCount = itemCount,
+                                summary = "HTTP 400 (${errMsg ?: "response_format不兼容"})，已自动关闭 json_object 重试",
+                                rawSnippet = respBody
+                            )
+                        )
+                        return executeRequest(useJsonFormat = false)
+                    }
+
+                    val hint = when (response.code) {
+                        401 -> "API Key 无效或已过期 (HTTP 401)"
+                        402 -> "DeepSeek 账户余额不足 (HTTP 402)"
+                        429 -> "请求过于频繁或额度受限 (HTTP 429)"
+                        else -> errMsg ?: "DeepSeek 接口异常 (HTTP ${response.code})"
+                    }
+                    recordLog(
+                        AiDiagnosticEntry(
+                            task = task,
+                            model = model,
+                            endpoint = endpoint,
+                            success = false,
+                            httpCode = response.code,
+                            promptChars = promptChars,
+                            itemCount = itemCount,
+                            summary = hint,
+                            rawSnippet = respBody
+                        )
+                    )
+                    throw IOException(hint)
                 }
-                throw IOException(hint)
+
+                val parsed = runCatching {
+                    json.decodeFromString(ChatCompletionResponse.serializer(), respBody)
+                }.getOrElse { parseErr ->
+                    recordLog(
+                        AiDiagnosticEntry(
+                            task = task,
+                            model = model,
+                            endpoint = endpoint,
+                            success = false,
+                            httpCode = response.code,
+                            promptChars = promptChars,
+                            itemCount = itemCount,
+                            summary = "接口返回非标准 JSON 响应包: ${parseErr.message}",
+                            rawSnippet = respBody
+                        )
+                    )
+                    throw IOException("AI 接口返回格式异常（非标准 OpenAI 响应体，可查看诊断日志）", parseErr)
+                }
+
+                parsed.error?.message?.let { apiErr ->
+                    recordLog(
+                        AiDiagnosticEntry(
+                            task = task,
+                            model = model,
+                            endpoint = endpoint,
+                            success = false,
+                            httpCode = response.code,
+                            promptChars = promptChars,
+                            itemCount = itemCount,
+                            summary = "接口业务错误: $apiErr",
+                            rawSnippet = respBody
+                        )
+                    )
+                    throw IOException(apiErr)
+                }
+
+                val choice = parsed.choices.firstOrNull()
+                val rawContent = choice?.message?.content?.trim().orEmpty()
+                val reasoning = choice?.message?.reasoning_content?.trim()
+                val finishReason = choice?.finish_reason
+
+                val finalContent = if (rawContent.isNotBlank()) {
+                    rawContent
+                } else if (!reasoning.isNullOrBlank() && reasoning.contains('{') && reasoning.contains('}')) {
+                    reasoning
+                } else {
+                    val reasonHint = if (finishReason == "length") {
+                        "模型思考/输出超出长度上限被截断（finish_reason=length），建议切换为 deepseek-chat 模型"
+                    } else {
+                        "DeepSeek 返回了空内容（finish_reason=${finishReason ?: "unknown"}），请重试"
+                    }
+                    recordLog(
+                        AiDiagnosticEntry(
+                            task = task,
+                            model = model,
+                            endpoint = endpoint,
+                            success = false,
+                            httpCode = response.code,
+                            finishReason = finishReason,
+                            promptChars = promptChars,
+                            itemCount = itemCount,
+                            summary = reasonHint,
+                            rawSnippet = respBody
+                        )
+                    )
+                    throw IOException(reasonHint)
+                }
+
+                return CompletionResult(
+                    content = finalContent,
+                    reasoningContent = reasoning,
+                    finishReason = finishReason,
+                    httpCode = response.code,
+                    endpoint = endpoint
+                )
             }
-            val parsed = json.decodeFromString(ChatCompletionResponse.serializer(), respBody)
-            parsed.error?.message?.let { throw IOException(it) }
-            val content = parsed.choices.firstOrNull()?.message?.content?.trim().orEmpty()
-            if (content.isBlank()) {
-                throw IOException("DeepSeek 返回了空内容，请重试")
-            }
-            return content
         }
+
+        return executeRequest(useJsonFormat = requireJson)
     }
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         val CANONICAL_MOOD_TAGS = listOf("深夜", "通勤", "治愈", "专注", "复古", "器乐", "高燃")
+
+        private val _diagnosticLogs = MutableStateFlow<List<AiDiagnosticEntry>>(emptyList())
+        val diagnosticLogs: StateFlow<List<AiDiagnosticEntry>> = _diagnosticLogs.asStateFlow()
+
+        fun recordLog(entry: AiDiagnosticEntry) {
+            _diagnosticLogs.update { list -> (listOf(entry) + list).take(30) }
+        }
+
+        fun clearDiagnosticLogs() {
+            _diagnosticLogs.value = emptyList()
+        }
+
+        fun formatAllDiagnosticLogs(): String {
+            val entries = _diagnosticLogs.value
+            if (entries.isEmpty()) return "暂无 AI 调用诊断日志"
+            return entries.joinToString("\n\n────────\n\n") { it.formatText() }
+        }
+
+        private fun isReasoningModel(model: String): Boolean {
+            val lower = model.lowercase()
+            return lower.contains("reasoner") ||
+                lower.contains("deepseek-r1") ||
+                lower.contains("thinking") ||
+                lower.startsWith("o1") ||
+                lower.startsWith("o3")
+        }
+
+        fun normalizeMoodTag(raw: String): String? {
+            val t = raw.trim().removePrefix("#")
+            if (t in CANONICAL_MOOD_TAGS) return t
+            return when {
+                t.contains("深夜") || t.contains("夜晚") || t.contains("助眠") || t.contains("微醺") || t.contains("伤感") || t.contains("emo") -> "深夜"
+                t.contains("通勤") || t.contains("开车") || t.contains("驾驶") || t.contains("旅行") || t.contains("路上") -> "通勤"
+                t.contains("治愈") || t.contains("温柔") || t.contains("轻松") || t.contains("舒缓") || t.contains("民谣") || t.contains("温暖") -> "治愈"
+                t.contains("专注") || t.contains("学习") || t.contains("工作") || t.contains("安静") || t.contains("阅读") -> "专注"
+                t.contains("复古") || t.contains("怀旧") || t.contains("老歌") || t.contains("经典") || t.contains("爵士") -> "复古"
+                t.contains("器乐") || t.contains("纯音乐") || t.contains("钢琴") || t.contains("古典") || t.contains("轻音乐") || t.contains("原声") || t.contains("OST") -> "器乐"
+                t.contains("高燃") || t.contains("运动") || t.contains("摇滚") || t.contains("电子") || t.contains("节奏") || t.contains("提神") || t.contains("热血") || t.contains("律动") -> "高燃"
+                else -> null
+            }
+        }
+
+        private fun parseFlexibleInt(raw: String?): Int? {
+            if (raw.isNullOrBlank()) return null
+            val digits = raw.trim()
+                .removePrefix("[")
+                .removeSuffix("]")
+                .removePrefix("#")
+                .trim()
+            return digits.toIntOrNull() ?: Regex("\\d+").find(digits)?.value?.toIntOrNull()
+        }
 
         fun resolveChatCompletionsUrl(baseUrl: String): String {
             val trimmed = baseUrl.trim().trimEnd('/').ifBlank { "https://api.deepseek.com" }
@@ -592,20 +1103,36 @@ class DeepSeekService(baseHttpClient: OkHttpClient) {
             }
         }
 
+        fun stripThinkBlocks(raw: String): String {
+            return raw.replace(Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE), "").trim()
+        }
+
         fun extractJsonObject(raw: String): String {
-            val trimmed = raw.trim()
-            val unfenced = if (trimmed.startsWith("```")) {
-                trimmed.removePrefix("```json")
-                    .removePrefix("```JSON")
-                    .removePrefix("```")
-                    .removeSuffix("```")
-                    .trim()
-            } else {
-                trimmed
+            val noThink = stripThinkBlocks(raw)
+            val fencedMatch = Regex("```(?:json)?\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE).find(noThink)
+            val candidate = (fencedMatch?.groupValues?.getOrNull(1) ?: noThink).trim()
+            val start = candidate.indexOf('{')
+            val end = candidate.lastIndexOf('}')
+            return if (start >= 0 && end > start) candidate.substring(start, end + 1) else candidate
+        }
+
+        fun extractJsonObjectOrArray(raw: String): String {
+            val noThink = stripThinkBlocks(raw)
+            val fencedMatch = Regex("```(?:json)?\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE).find(noThink)
+            val candidate = (fencedMatch?.groupValues?.getOrNull(1) ?: noThink).trim()
+            val objStart = candidate.indexOf('{')
+            val arrStart = candidate.indexOf('[')
+            return when {
+                objStart >= 0 && (arrStart < 0 || objStart < arrStart) -> {
+                    val objEnd = candidate.lastIndexOf('}')
+                    if (objEnd > objStart) candidate.substring(objStart, objEnd + 1) else candidate.substring(objStart)
+                }
+                arrStart >= 0 -> {
+                    val arrEnd = candidate.lastIndexOf(']')
+                    if (arrEnd > arrStart) candidate.substring(arrStart, arrEnd + 1) else candidate.substring(arrStart)
+                }
+                else -> candidate
             }
-            val start = unfenced.indexOf('{')
-            val end = unfenced.lastIndexOf('}')
-            return if (start >= 0 && end > start) unfenced.substring(start, end + 1) else unfenced
         }
 
         /**
@@ -757,12 +1284,12 @@ class DeepSeekService(baseHttpClient: OkHttpClient) {
                     append('[')
                     append(idx + 1)
                     append("] ")
-                    append(track.title.take(40))
+                    append(track.title.take(36))
                     append(" - ")
-                    append(track.artist.take(28))
+                    append(track.artist.take(24))
                     if (!track.genre.isNullOrBlank()) {
                         append(" | ")
-                        append(track.genre.take(16))
+                        append(track.genre.take(14))
                     }
                     if (track.year != null && track.year > 1900) {
                         append(" | ")
