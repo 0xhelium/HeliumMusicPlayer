@@ -120,6 +120,19 @@ class WebDavMusicSource(
         "WebDAV 连接成功，根目录下发现 ${entries.size} 项"
     }
 
+    override suspend fun getLibraryCounts(): Result<com.helium.musicplayer.core.model.LibraryCounts?> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val all = ensureScanned()
+                com.helium.musicplayer.core.model.LibraryCounts(
+                    tracks = all.size,
+                    albums = all.map { it.albumId ?: it.album }.distinct().size,
+                    artists = all.map { it.artist }.distinct().size,
+                    playlists = 0
+                )
+            }
+        }
+
     override suspend fun getTracks(limit: Int, offset: Int): Result<List<Track>> =
         withContext(Dispatchers.IO) {
             runCatching {

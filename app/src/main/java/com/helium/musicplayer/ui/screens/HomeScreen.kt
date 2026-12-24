@@ -260,28 +260,28 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     HeroStatBlock(
-                        count = libraryState.tracks.size,
+                        count = libraryState.displayTrackCount,
                         label = "曲目",
                         accent = Color(0xFF6B5A14),
                         onClick = { onNavigateLibraryTab(LibraryTab.TRACKS) },
                         modifier = Modifier.weight(1f)
                     )
                     HeroStatBlock(
-                        count = libraryState.albums.size,
+                        count = libraryState.displayAlbumCount,
                         label = "专辑",
                         accent = Color(0xFFB33A2B),
                         onClick = { onNavigateLibraryTab(LibraryTab.ALBUMS) },
                         modifier = Modifier.weight(1f)
                     )
                     HeroStatBlock(
-                        count = libraryState.artists.size,
+                        count = libraryState.displayArtistCount,
                         label = "歌手",
                         accent = Color(0xFF7D6515),
                         onClick = { onNavigateLibraryTab(LibraryTab.ARTISTS) },
                         modifier = Modifier.weight(1f)
                     )
                     HeroStatBlock(
-                        count = libraryState.playlists.size,
+                        count = libraryState.displayPlaylistCount,
                         label = "歌单",
                         accent = Color(0xFF4F5D3A),
                         onClick = onNavigatePlaylistsTab,

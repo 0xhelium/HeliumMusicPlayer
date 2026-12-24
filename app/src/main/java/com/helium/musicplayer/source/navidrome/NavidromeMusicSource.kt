@@ -47,6 +47,26 @@ class NavidromeMusicSource(
         "连接成功：$serverInfo"
     }
 
+    override suspend fun getLibraryCounts(): Result<com.helium.musicplayer.core.model.LibraryCounts?> =
+        runCatching {
+            val scanCount = runCatching { api.getScanStatus()?.count }.getOrNull()
+            val artists = runCatching { api.getArtists() }.getOrDefault(emptyList())
+            val playlists = runCatching { api.getPlaylists() }.getOrDefault(emptyList())
+            val albumsByArtists = artists.sumOf { it.albumCount }
+            val fallbackAlbums = if (albumsByArtists > 0) {
+                albumsByArtists
+            } else {
+                runCatching { api.getAlbumList2(type = AlbumListType.ALPHABETICAL, size = 500).size }
+                    .getOrDefault(0)
+            }
+            com.helium.musicplayer.core.model.LibraryCounts(
+                tracks = scanCount ?: 0,
+                albums = fallbackAlbums,
+                artists = artists.size,
+                playlists = playlists.size
+            )
+        }
+
     override suspend fun getTracks(limit: Int, offset: Int): Result<List<Track>> = runCatching {
         val searchSongs = runCatching {
             api.search3(

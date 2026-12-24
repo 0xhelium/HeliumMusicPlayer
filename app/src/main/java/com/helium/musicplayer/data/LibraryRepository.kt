@@ -28,6 +28,10 @@ data class LibrarySnapshot(
     val artists: List<Artist> = emptyList(),
     val playlists: List<Playlist> = emptyList(),
     val starredTracks: List<Track> = emptyList(),
+    val totalTrackCount: Int = 0,
+    val totalAlbumCount: Int = 0,
+    val totalArtistCount: Int = 0,
+    val totalPlaylistCount: Int = 0,
     val hasMoreTracks: Boolean = false,
     val hasMoreAlbums: Boolean = false,
     val errors: List<String> = emptyList()
@@ -43,8 +47,8 @@ class LibraryRepository(
     private val remoteSourceFactory: ((ServerConfig) -> MusicSource)? = null
 ) {
     companion object {
-        const val TRACK_PAGE_SIZE = 200
-        const val ALBUM_PAGE_SIZE = 60
+        const val TRACK_PAGE_SIZE = 500
+        const val ALBUM_PAGE_SIZE = 200
     }
 
     private val remoteSources = mutableMapOf<String, MusicSource>()
@@ -115,7 +119,11 @@ class LibraryRepository(
             albums = albums,
             artists = artists,
             playlists = playlists,
-            starredTracks = tracks.filter { it.isStarred }
+            starredTracks = tracks.filter { it.isStarred },
+            totalTrackCount = tracks.size,
+            totalAlbumCount = albums.size,
+            totalArtistCount = artists.size,
+            totalPlaylistCount = playlists.size
         )
     }
 
@@ -131,11 +139,13 @@ class LibraryRepository(
 
         val perSourceResults = sources.map { source ->
             async {
+                val countsDeferred = async { source.getLibraryCounts().getOrNull() }
                 val tracksRes = source.getTracks(limit = TRACK_PAGE_SIZE, offset = 0)
                 val albumsRes = source.getAlbums(type = albumListType, size = ALBUM_PAGE_SIZE, offset = 0)
                 val artistsRes = source.getArtists()
                 val playlistsRes = source.getPlaylists()
                 val starredRes = source.getStarredTracks()
+                val exactCounts = countsDeferred.await()
 
                 val tracks = tracksRes.getOrDefault(emptyList()).applyOfflinePaths(offlineMap)
                 val albums = albumsRes.getOrDefault(emptyList())
@@ -169,14 +179,23 @@ class LibraryRepository(
                     albumsRes.exceptionOrNull()?.let { "${source.displayName} 专辑: ${it.message}" }
                 )
 
+                val totalTracks = maxOf(exactCounts?.tracks ?: 0, tracks.size)
+                val totalAlbums = maxOf(exactCounts?.albums ?: 0, albums.size)
+                val totalArtists = maxOf(exactCounts?.artists ?: 0, artists.size)
+                val totalPlaylists = maxOf(exactCounts?.playlists ?: 0, playlists.size)
+
                 LibrarySnapshot(
                     tracks = tracks,
                     albums = albums,
                     artists = artists,
                     playlists = playlists,
                     starredTracks = starred,
-                    hasMoreTracks = tracks.size >= TRACK_PAGE_SIZE,
-                    hasMoreAlbums = albums.size >= ALBUM_PAGE_SIZE,
+                    totalTrackCount = totalTracks,
+                    totalAlbumCount = totalAlbums,
+                    totalArtistCount = totalArtists,
+                    totalPlaylistCount = totalPlaylists,
+                    hasMoreTracks = tracks.size >= TRACK_PAGE_SIZE || totalTracks > tracks.size,
+                    hasMoreAlbums = albums.size >= ALBUM_PAGE_SIZE || totalAlbums > albums.size,
                     errors = sourceErrors
                 )
             }
@@ -188,6 +207,10 @@ class LibraryRepository(
             artists = perSourceResults.flatMap { it.artists },
             playlists = perSourceResults.flatMap { it.playlists },
             starredTracks = perSourceResults.flatMap { it.starredTracks },
+            totalTrackCount = perSourceResults.sumOf { it.totalTrackCount },
+            totalAlbumCount = perSourceResults.sumOf { it.totalAlbumCount },
+            totalArtistCount = perSourceResults.sumOf { it.totalArtistCount },
+            totalPlaylistCount = perSourceResults.sumOf { it.totalPlaylistCount },
             hasMoreTracks = perSourceResults.any { it.hasMoreTracks },
             hasMoreAlbums = perSourceResults.any { it.hasMoreAlbums },
             errors = perSourceResults.flatMap { it.errors }.distinct()

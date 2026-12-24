@@ -46,6 +46,8 @@ class SubsonicApiClient(
 
     suspend fun ping(): SubsonicResponse = execute("ping")
 
+    suspend fun getScanStatus(): ScanStatusDto? = execute("getScanStatus").scanStatus
+
     suspend fun getAlbumList2(
         type: AlbumListType = AlbumListType.RECENT,
         size: Int = 60,

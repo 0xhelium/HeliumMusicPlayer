@@ -27,7 +27,15 @@ data class SubsonicResponse(
     val randomSongs: RandomSongsDto? = null,
     val starred2: Starred2Dto? = null,
     val lyrics: PlainLyricsDto? = null,
-    val lyricsList: LyricsListDto? = null
+    val lyricsList: LyricsListDto? = null,
+    val scanStatus: ScanStatusDto? = null
+)
+
+@Serializable
+data class ScanStatusDto(
+    val scanning: Boolean = false,
+    val count: Int? = null,
+    val folderCount: Int? = null
 )
 
 @Serializable

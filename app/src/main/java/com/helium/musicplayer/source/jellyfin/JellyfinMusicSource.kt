@@ -182,6 +182,24 @@ class JellyfinMusicSource(
         "连接成功：$label"
     }
 
+    override suspend fun getLibraryCounts(): Result<com.helium.musicplayer.core.model.LibraryCounts?> =
+        runCatching {
+            val (_, uid) = ensureSession()
+            val body = authorizedGet("Items/Counts", mapOf("UserId" to uid))
+            val obj = json.decodeFromString(
+                kotlinx.serialization.json.JsonObject.serializer(),
+                body
+            )
+            fun intField(name: String): Int =
+                obj[name]?.toString()?.toIntOrNull() ?: 0
+            com.helium.musicplayer.core.model.LibraryCounts(
+                tracks = intField("SongCount"),
+                albums = intField("AlbumCount"),
+                artists = intField("ArtistCount"),
+                playlists = 0
+            )
+        }
+
     override suspend fun getTracks(limit: Int, offset: Int): Result<List<Track>> = runCatching {
         val (token, uid) = ensureSession()
         val body = authorizedGet(

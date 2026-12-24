@@ -180,6 +180,13 @@ data class SearchResult(
     val artists: List<Artist> = emptyList()
 )
 
+data class LibraryCounts(
+    val tracks: Int = 0,
+    val albums: Int = 0,
+    val artists: Int = 0,
+    val playlists: Int = 0
+)
+
 @Serializable
 enum class RepeatMode {
     OFF,

@@ -21,7 +21,10 @@ interface MusicSource {
 
     suspend fun testConnection(): Result<String>
 
-    suspend fun getTracks(limit: Int = 200, offset: Int = 0): Result<List<Track>>
+    suspend fun getLibraryCounts(): Result<com.helium.musicplayer.core.model.LibraryCounts?> =
+        Result.success(null)
+
+    suspend fun getTracks(limit: Int = 500, offset: Int = 0): Result<List<Track>>
 
     suspend fun getAlbums(
         type: AlbumListType = AlbumListType.RECENT,
