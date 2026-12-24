@@ -90,6 +90,10 @@ fun SettingsScreen(
     onToggleDynamicPlayerBg: (Boolean) -> Unit,
     onSelectReplayGainMode: (ReplayGainMode) -> Unit,
     onToggleBluetoothLyrics: (Boolean) -> Unit,
+    onToggleOfflineMode: (Boolean) -> Unit,
+    onToggleAutoplay: (Boolean) -> Unit,
+    onSelectCrossfadeSec: (Int) -> Unit,
+    onToggleLyricAlignmentLeft: (Boolean) -> Unit,
     onSelectCacheLimitMb: (Int) -> Unit,
     onClearStreamCache: () -> Unit,
     onClearCoverCache: () -> Unit,
@@ -341,10 +345,57 @@ fun SettingsScreen(
                 text = "播放页封面取色流光背景",
                 sub = "根据当前专辑封面主色调动态渲染柔和渐变背景"
             )
+            ItemDivider()
+            ItemSwitcher(
+                state = preferences.lyricAlignmentLeft,
+                onChange = onToggleLyricAlignmentLeft,
+                text = "歌词居左大字呼吸排版",
+                sub = "开启后采用 Apple Music 风格居左大字排版，关闭为居中排版"
+            )
         }
 
         ItemOuterTitle(text = "音频与系统集成")
         RoundedColumn {
+            ItemSwitcher(
+                state = preferences.offlineModeEnabled,
+                onChange = onToggleOfflineMode,
+                text = "纯离线模式",
+                sub = "仅展示本地歌曲、已下载及已缓存的远程曲目，零网络请求无报错"
+            )
+            ItemDivider()
+            ItemSwitcher(
+                state = preferences.autoplayEnabled,
+                onChange = onToggleAutoplay,
+                text = "播完自动续播 (Autoplay ∞)",
+                sub = "队列即将播完时自动衔接 Navidrome / 曲库相似歌曲，音乐不断档"
+            )
+            ItemDivider()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "切歌淡入淡出 (Crossfade)",
+                    color = SaltTheme.colors.subText,
+                    style = SaltTheme.textStyles.sub
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(0 to "关闭", 2 to "2 秒", 4 to "4 秒", 6 to "6 秒").forEach { (sec, label) ->
+                        FilterPill(
+                            label = label,
+                            selected = preferences.crossfadeDurationSec == sec,
+                            onClick = { onSelectCrossfadeSec(sec) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+            ItemDivider()
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

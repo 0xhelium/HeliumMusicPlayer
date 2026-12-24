@@ -1,5 +1,15 @@
 package com.helium.musicplayer.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -46,22 +56,28 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import coil.compose.SubcomposeAsyncImage
 import com.helium.musicplayer.core.model.PlaybackUiState
 import com.helium.musicplayer.core.model.Playlist
@@ -470,11 +486,19 @@ fun MiniPlayerBar(
         (playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
 
-    var horizontalDragTotal by remember { mutableFloatStateOf(0f) }
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val dragOffsetX = remember { Animatable(0f) }
+    var thresholdHapticFired by remember { mutableStateOf(false) }
     var verticalDragTotal by remember { mutableFloatStateOf(0f) }
+    val heartScale = remember { Animatable(1f) }
     val ringTrackColor = SaltTheme.colors.stroke
     val ringProgressColor = SaltTheme.colors.highlight
     val shape = RoundedCornerShape(8.dp)
+
+    LaunchedEffect(track.id) {
+        dragOffsetX.snapTo(0f)
+    }
 
     Row(
         modifier = modifier
@@ -484,19 +508,6 @@ fun MiniPlayerBar(
             .background(SaltTheme.colors.subBackground)
             .border(Dp.Hairline, SaltTheme.colors.stroke, shape)
             .pointerInput(track.id) {
-                detectHorizontalDragGestures(
-                    onDragStart = { horizontalDragTotal = 0f },
-                    onHorizontalDrag = { _, delta -> horizontalDragTotal += delta },
-                    onDragEnd = {
-                        when {
-                            horizontalDragTotal < -70f -> onSkipNext()
-                            horizontalDragTotal > 70f -> onSkipPrevious()
-                        }
-                        horizontalDragTotal = 0f
-                    }
-                )
-            }
-            .pointerInput(track.id) {
                 detectVerticalDragGestures(
                     onDragStart = { verticalDragTotal = 0f },
                     onVerticalDrag = { _, delta -> verticalDragTotal += delta },
@@ -505,35 +516,115 @@ fun MiniPlayerBar(
                             onOpenNowPlaying()
                         }
                         verticalDragTotal = 0f
-                    }
+                    },
+                    onDragCancel = { verticalDragTotal = 0f }
                 )
             }
             .clickable(onClick = onOpenNowPlaying)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        CoverArt(
-            url = track.coverArtUrl,
-            cacheKey = track.coverArtKey?.let { "cover:${track.sourceId}:$it" },
-            contentDescription = track.title,
-            cornerRadius = 6.dp,
-            modifier = Modifier.size(44.dp)
-        )
-        Spacer(modifier = Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = track.title,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = "${track.artist} · ${track.album}",
-                color = SaltTheme.colors.subText,
-                style = SaltTheme.textStyles.sub,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+        // Left + center area: follows finger horizontally with spring bounce & directional AnimatedContent
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(6.dp))
+                .pointerInput(track.id) {
+                    val triggerPx = 85f
+                    detectHorizontalDragGestures(
+                        onDragStart = { thresholdHapticFired = false },
+                        onHorizontalDrag = { _, delta ->
+                            val next = (dragOffsetX.value + delta).coerceIn(-170f, 170f)
+                            scope.launch { dragOffsetX.snapTo(next) }
+                            if (!thresholdHapticFired && kotlin.math.abs(next) >= triggerPx) {
+                                thresholdHapticFired = true
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        },
+                        onDragCancel = {
+                            scope.launch {
+                                dragOffsetX.animateTo(
+                                    0f,
+                                    spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium)
+                                )
+                            }
+                        },
+                        onDragEnd = {
+                            val currentOffset = dragOffsetX.value
+                            when {
+                                currentOffset <= -triggerPx -> {
+                                    scope.launch {
+                                        dragOffsetX.animateTo(-220f, tween(110))
+                                        onSkipNext()
+                                        dragOffsetX.snapTo(0f)
+                                    }
+                                }
+                                currentOffset >= triggerPx -> {
+                                    scope.launch {
+                                        dragOffsetX.animateTo(220f, tween(110))
+                                        onSkipPrevious()
+                                        dragOffsetX.snapTo(0f)
+                                    }
+                                }
+                                else -> {
+                                    scope.launch {
+                                        dragOffsetX.animateTo(
+                                            0f,
+                                            spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    )
+                }
+        ) {
+            AnimatedContent(
+                targetState = track,
+                transitionSpec = {
+                    val dir = if (playbackState.lastSkipDirection >= 0) 1 else -1
+                    (slideInHorizontally(tween(220)) { width -> dir * (width / 3) } + fadeIn(tween(180)))
+                        .togetherWith(
+                            slideOutHorizontally(tween(180)) { width -> -dir * (width / 3) } + fadeOut(tween(140))
+                        )
+                },
+                label = "miniPlayerTrackSlide"
+            ) { displayTrack ->
+                val dragAlpha = (1f - (kotlin.math.abs(dragOffsetX.value) / 260f)).coerceIn(0.45f, 1f)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            translationX = dragOffsetX.value
+                            alpha = dragAlpha
+                        },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CoverArt(
+                        url = displayTrack.coverArtUrl,
+                        cacheKey = displayTrack.coverArtKey?.let { "cover:${displayTrack.sourceId}:$it" },
+                        contentDescription = displayTrack.title,
+                        cornerRadius = 6.dp,
+                        modifier = Modifier.size(44.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = displayTrack.title,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${displayTrack.artist} · ${displayTrack.album}",
+                            color = SaltTheme.colors.subText,
+                            style = SaltTheme.textStyles.sub,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
         }
 
         Spacer(modifier = Modifier.width(8.dp))
@@ -543,7 +634,10 @@ fun MiniPlayerBar(
             modifier = Modifier
                 .size(40.dp)
                 .clip(CircleShape)
-                .clickable(onClick = onTogglePlayPause),
+                .clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onTogglePlayPause()
+                },
             contentAlignment = Alignment.Center
         ) {
             androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
@@ -591,14 +685,27 @@ fun MiniPlayerBar(
         }
 
         IconButton(
-            onClick = { onToggleStar(track) },
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                scope.launch {
+                    heartScale.snapTo(1f)
+                    heartScale.animateTo(1.25f, tween(90))
+                    heartScale.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium))
+                }
+                onToggleStar(track)
+            },
             modifier = Modifier.size(38.dp)
         ) {
             Icon(
                 imageVector = if (track.isStarred) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                 contentDescription = if (track.isStarred) "取消收藏" else "收藏",
                 tint = if (track.isStarred) Color(0xFFE53935) else SaltTheme.colors.text.copy(alpha = 0.8f),
-                modifier = Modifier.size(21.dp)
+                modifier = Modifier
+                    .size(21.dp)
+                    .graphicsLayer {
+                        scaleX = heartScale.value
+                        scaleY = heartScale.value
+                    }
             )
         }
     }

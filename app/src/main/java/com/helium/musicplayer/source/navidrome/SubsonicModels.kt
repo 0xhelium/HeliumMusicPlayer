@@ -28,7 +28,13 @@ data class SubsonicResponse(
     val starred2: Starred2Dto? = null,
     val lyrics: PlainLyricsDto? = null,
     val lyricsList: LyricsListDto? = null,
-    val scanStatus: ScanStatusDto? = null
+    val scanStatus: ScanStatusDto? = null,
+    val similarSongs2: SimilarSongs2Dto? = null
+)
+
+@Serializable
+data class SimilarSongs2Dto(
+    val song: List<SongDto> = emptyList()
 )
 
 @Serializable

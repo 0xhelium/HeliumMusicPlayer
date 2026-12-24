@@ -259,24 +259,178 @@ class LibraryRepository(
         merged to hasMore
     }
 
+    suspend fun loadOfflineOnlyLibrary(
+        servers: List<ServerConfig>,
+        localEnabled: Boolean,
+        sourceFilter: String,
+        isStreamCached: (String) -> Boolean
+    ): LibrarySnapshot {
+        val sources = resolveSources(servers, localEnabled, sourceFilter)
+        val offlineMap = offlineDownloadManager?.getOfflinePathMap().orEmpty()
+        val localTracks = if (localEnabled &&
+            (sourceFilter == AppPreferences.SOURCE_FILTER_ALL || sourceFilter == localSource.sourceId)
+        ) {
+            localSource.getTracks(limit = 5000, offset = 0).getOrDefault(emptyList())
+        } else emptyList()
+
+        val cachedRemoteTracks = cacheDao?.getTracks(sources.map { it.sourceId })
+            .orEmpty()
+            .map { it.toDomain(offlineMap) }
+            .filter { t ->
+                t.sourceType != com.helium.musicplayer.core.model.SourceType.LOCAL &&
+                    (t.isDownloadedOffline || isStreamCached(t.id))
+            }
+
+        val combinedTracks = (localTracks + cachedRemoteTracks).distinctBy { it.id }
+        val albumByKey = combinedTracks
+            .filter { it.album.isNotBlank() }
+            .groupBy { "${it.sourceId}:${it.albumId ?: it.album}" }
+            .map { (_, list) ->
+                val first = list.first()
+                Album(
+                    id = "${first.sourceId}:${first.albumId ?: first.album}",
+                    sourceId = first.sourceId,
+                    sourceType = first.sourceType,
+                    sourceName = first.sourceName,
+                    remoteId = first.albumId ?: first.album,
+                    title = first.album,
+                    artist = first.artist,
+                    artistId = first.artistId,
+                    year = first.year,
+                    songCount = list.size,
+                    durationMs = list.sumOf { it.durationMs },
+                    coverArtUrl = first.coverArtUrl,
+                    coverArtKey = first.coverArtKey
+                )
+            }
+        val artists = combinedTracks
+            .filter { it.artist.isNotBlank() }
+            .groupBy { "${it.sourceId}:${it.artistId ?: it.artist}" }
+            .map { (_, list) ->
+                val first = list.first()
+                Artist(
+                    id = "${first.sourceId}:${first.artistId ?: first.artist}",
+                    sourceId = first.sourceId,
+                    sourceType = first.sourceType,
+                    sourceName = first.sourceName,
+                    remoteId = first.artistId ?: first.artist,
+                    name = first.artist,
+                    albumCount = list.map { it.album }.distinct().size,
+                    coverArtUrl = first.coverArtUrl,
+                    coverArtKey = first.coverArtKey
+                )
+            }
+            .sortedBy { it.name.lowercase() }
+
+        return LibrarySnapshot(
+            tracks = combinedTracks,
+            albums = albumByKey,
+            artists = artists,
+            playlists = emptyList(),
+            starredTracks = combinedTracks.filter { it.isStarred },
+            totalTrackCount = combinedTracks.size,
+            totalAlbumCount = albumByKey.size,
+            totalArtistCount = artists.size,
+            totalPlaylistCount = 0,
+            hasMoreTracks = false,
+            hasMoreAlbums = false
+        )
+    }
+
     suspend fun search(
         query: String,
         servers: List<ServerConfig>,
         localEnabled: Boolean,
-        sourceFilter: String
+        sourceFilter: String,
+        offlineModeEnabled: Boolean = false,
+        inMemoryTracks: List<Track> = emptyList(),
+        inMemoryAlbums: List<Album> = emptyList(),
+        inMemoryArtists: List<Artist> = emptyList()
     ): SearchResult = coroutineScope {
         val q = query.trim()
         if (q.isEmpty()) return@coroutineScope SearchResult()
         val offlineMap = offlineDownloadManager?.getOfflinePathMap().orEmpty()
+
+        // Instant local + Pinyin initial matching across loaded/cached catalog (e.g. "zjl" -> "周杰伦")
+        val pinyinTracks = inMemoryTracks.filter { t ->
+            com.helium.musicplayer.core.util.PinyinMatcher.matches(t.title, q) ||
+                com.helium.musicplayer.core.util.PinyinMatcher.matches(t.artist, q) ||
+                com.helium.musicplayer.core.util.PinyinMatcher.matches(t.album, q)
+        }.take(120)
+        val pinyinAlbums = inMemoryAlbums.filter { a ->
+            com.helium.musicplayer.core.util.PinyinMatcher.matches(a.title, q) ||
+                com.helium.musicplayer.core.util.PinyinMatcher.matches(a.artist, q)
+        }.take(40)
+        val pinyinArtists = inMemoryArtists.filter { ar ->
+            com.helium.musicplayer.core.util.PinyinMatcher.matches(ar.name, q)
+        }.take(30)
+
+        if (offlineModeEnabled) {
+            return@coroutineScope SearchResult(
+                tracks = pinyinTracks.applyOfflinePaths(offlineMap),
+                albums = pinyinAlbums,
+                artists = pinyinArtists
+            )
+        }
+
         val sources = resolveSources(servers, localEnabled, sourceFilter)
         val results = sources.map { src ->
             async { src.search(q).getOrDefault(SearchResult()) }
         }.awaitAll()
+
         SearchResult(
-            tracks = results.flatMap { it.tracks }.applyOfflinePaths(offlineMap),
-            albums = results.flatMap { it.albums },
-            artists = results.flatMap { it.artists }
+            tracks = (results.flatMap { it.tracks } + pinyinTracks)
+                .distinctBy { it.id }
+                .applyOfflinePaths(offlineMap),
+            albums = (results.flatMap { it.albums } + pinyinAlbums).distinctBy { it.id },
+            artists = (results.flatMap { it.artists } + pinyinArtists).distinctBy { it.id }
         )
+    }
+
+    suspend fun getSimilarTracks(
+        seedTrack: Track,
+        fallbackPool: List<Track>,
+        excludeIds: Set<String>,
+        count: Int = 10,
+        offlineModeEnabled: Boolean = false
+    ): List<Track> {
+        val offlineMap = offlineDownloadManager?.getOfflinePathMap().orEmpty()
+        val remoteSimilar = if (!offlineModeEnabled) {
+            getSourceById(seedTrack.sourceId)
+                ?.getSimilarTracks(seedTrack, count + 6)
+                ?.getOrDefault(emptyList())
+                .orEmpty()
+                .applyOfflinePaths(offlineMap)
+        } else {
+            emptyList()
+        }
+
+        val picked = LinkedHashMap<String, Track>()
+        remoteSimilar.forEach { t ->
+            if (t.id !in excludeIds && picked.size < count) {
+                picked[t.id] = t
+            }
+        }
+
+        if (picked.size < count && fallbackPool.isNotEmpty()) {
+            val seedArtist = seedTrack.artist.trim().lowercase()
+            val seedGenre = seedTrack.genre?.trim()?.lowercase().orEmpty()
+            val sameArtistOrGenre = fallbackPool
+                .filter { it.id !in excludeIds && it.id !in picked }
+                .sortedByDescending { candidate ->
+                    var score = 0
+                    if (seedArtist.isNotBlank() && candidate.artist.trim().lowercase() == seedArtist) score += 5
+                    if (seedGenre.isNotBlank() && candidate.genre?.trim()?.lowercase() == seedGenre) score += 3
+                    if (candidate.isStarred) score += 2
+                    score
+                }
+            val topCandidates = sameArtistOrGenre.take(count * 3).shuffled()
+            for (t in topCandidates) {
+                if (picked.size >= count) break
+                picked[t.id] = t
+            }
+        }
+        return picked.values.toList()
     }
 
     suspend fun getAlbumTracks(album: Album): Result<List<Track>> {

@@ -48,6 +48,9 @@ interface MusicSource {
 
     suspend fun getLyrics(track: Track): Result<Lyrics?>
 
+    suspend fun getSimilarTracks(track: Track, count: Int = 12): Result<List<Track>> =
+        Result.success(emptyList())
+
     suspend fun setStarred(track: Track, starred: Boolean): Result<Unit>
 
     suspend fun scrobble(track: Track, submission: Boolean): Result<Unit> = Result.success(Unit)

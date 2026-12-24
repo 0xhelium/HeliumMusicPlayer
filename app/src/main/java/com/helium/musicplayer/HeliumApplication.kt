@@ -84,6 +84,9 @@ class AppContainer(context: Context) {
         libraryRepository = libraryRepository,
         configStore = serverConfigStore,
         equalizerController = equalizerController,
+        audioCacheManager = audioCacheManager,
+        httpClient = httpClient,
+        deepSeekService = deepSeekService,
         cacheDao = database.libraryCacheDao()
     )
 }
