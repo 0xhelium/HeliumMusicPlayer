@@ -90,6 +90,15 @@ data class PlaylistDetailUiState(
     val error: String? = null
 )
 
+data class UpdateUiState(
+    val isChecking: Boolean = false,
+    val updateInfo: com.helium.musicplayer.update.UpdateInfo? = null,
+    val showDialog: Boolean = false,
+    val isDownloading: Boolean = false,
+    val downloadProgress: Float = 0f,
+    val statusText: String? = null
+)
+
 class HeliumViewModel(
     private val configStore: ServerConfigStore,
     private val localSource: LocalMusicSource,
@@ -97,7 +106,10 @@ class HeliumViewModel(
     val playbackController: PlaybackController,
     private val offlineDownloadManager: OfflineDownloadManager,
     private val audioCacheManager: AudioCacheManager,
-    private val networkMonitor: NetworkQualityMonitor
+    private val networkMonitor: NetworkQualityMonitor,
+    val updateChecker: com.helium.musicplayer.update.GitHubUpdateChecker,
+    private val getCoverCacheBytes: () -> Long,
+    private val clearCoverCacheAction: () -> Unit
 ) : ViewModel() {
 
     val preferences: StateFlow<AppPreferences> = configStore.preferencesFlow.stateIn(
@@ -131,6 +143,12 @@ class HeliumViewModel(
     private val _streamCacheSizeBytes = MutableStateFlow(0L)
     val streamCacheSizeBytes: StateFlow<Long> = _streamCacheSizeBytes.asStateFlow()
 
+    private val _coverCacheSizeBytes = MutableStateFlow(0L)
+    val coverCacheSizeBytes: StateFlow<Long> = _coverCacheSizeBytes.asStateFlow()
+
+    private val _updateState = MutableStateFlow(UpdateUiState())
+    val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
+
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
@@ -141,6 +159,7 @@ class HeliumViewModel(
     init {
         playbackController.connect()
         refreshCacheSize()
+        checkForUpdates(manual = false)
         viewModelScope.launch {
             configStore.preferencesFlow.collectLatest { prefs ->
                 loadLibrary(prefs, _libraryState.value.albumListType)
@@ -448,6 +467,7 @@ class HeliumViewModel(
     fun refreshCacheSize() {
         viewModelScope.launch(Dispatchers.IO) {
             _streamCacheSizeBytes.value = audioCacheManager.getCacheSizeBytes()
+            _coverCacheSizeBytes.value = getCoverCacheBytes()
         }
     }
 
@@ -456,6 +476,14 @@ class HeliumViewModel(
             audioCacheManager.clearCache()
             _streamCacheSizeBytes.value = audioCacheManager.getCacheSizeBytes()
             showBanner("已清理流媒体播放缓存")
+        }
+    }
+
+    fun clearCoverCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            clearCoverCacheAction()
+            _coverCacheSizeBytes.value = getCoverCacheBytes()
+            showBanner("已清理封面图片缓存")
         }
     }
 
@@ -577,6 +605,73 @@ class HeliumViewModel(
         viewModelScope.launch { configStore.setStreamCacheLimitMb(limitMb) }
     }
 
+    fun checkForUpdates(manual: Boolean) {
+        if (_updateState.value.isChecking) return
+        viewModelScope.launch {
+            _updateState.update { it.copy(isChecking = true, statusText = if (manual) "正在从 GitHub Release 检查更新..." else it.statusText) }
+            val result = updateChecker.checkLatestRelease(com.helium.musicplayer.BuildConfig.VERSION_NAME)
+            result.onSuccess { info ->
+                _updateState.update {
+                    it.copy(
+                        isChecking = false,
+                        updateInfo = info,
+                        showDialog = info.hasUpdate,
+                        statusText = if (info.hasUpdate) {
+                            "发现新版本 ${info.latestVersion}"
+                        } else {
+                            "当前已是最新版本 (${info.currentVersion})"
+                        }
+                    )
+                }
+                if (manual && !info.hasUpdate) {
+                    showBanner("当前已是最新版本 v${info.currentVersion}")
+                }
+            }.onFailure { err ->
+                _updateState.update {
+                    it.copy(
+                        isChecking = false,
+                        statusText = if (manual) "检查失败：${err.message}" else it.statusText
+                    )
+                }
+                if (manual) {
+                    showBanner("检查更新失败：${err.message ?: "请检查网络"}")
+                }
+            }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        _updateState.update { it.copy(showDialog = false) }
+    }
+
+    fun downloadAndInstallUpdate(context: android.content.Context) {
+        val info = _updateState.value.updateInfo ?: return
+        val apkUrl = info.apkDownloadUrl ?: return
+        if (_updateState.value.isDownloading) return
+        viewModelScope.launch {
+            _updateState.update { it.copy(isDownloading = true, downloadProgress = 0f) }
+            val res = updateChecker.downloadApk(
+                context = context,
+                downloadUrl = apkUrl,
+                fileName = info.apkFileName ?: "HeliumMusicPlayer-${info.latestVersion}.apk",
+                onProgress = { progress ->
+                    _updateState.update { it.copy(downloadProgress = progress) }
+                }
+            )
+            _updateState.update { it.copy(isDownloading = false) }
+            res.onSuccess { file ->
+                _updateState.update { it.copy(showDialog = false) }
+                runCatching {
+                    context.startActivity(updateChecker.buildInstallIntent(context, file))
+                }.onFailure { err ->
+                    showBanner("无法拉起安装器：${err.message}")
+                }
+            }.onFailure { err ->
+                showBanner("安装包下载失败：${err.message}")
+            }
+        }
+    }
+
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -587,7 +682,10 @@ class HeliumViewModel(
                 playbackController = container.playbackController,
                 offlineDownloadManager = container.offlineDownloadManager,
                 audioCacheManager = container.audioCacheManager,
-                networkMonitor = container.networkMonitor
+                networkMonitor = container.networkMonitor,
+                updateChecker = container.updateChecker,
+                getCoverCacheBytes = { container.getCoverCacheSizeBytes() },
+                clearCoverCacheAction = { container.clearCoverCache() }
             ) as T
         }
     }

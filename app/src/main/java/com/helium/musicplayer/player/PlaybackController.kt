@@ -54,6 +54,14 @@ class PlaybackController(
     private var persistJob: Job? = null
 
     private var scrobbledTrackId: String? = null
+    private var loadedLyricsTrackId: String? = null
+    private var lastWidgetTrackId: String? = null
+    private var lastWidgetPlaying: Boolean? = null
+    private val lyricsCache = object : LinkedHashMap<String, com.helium.musicplayer.core.model.Lyrics?>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, com.helium.musicplayer.core.model.Lyrics?>?): Boolean {
+            return size > 100
+        }
+    }
     private var activeQueue: List<Track> = emptyList()
     private var replayGainMode: ReplayGainMode = ReplayGainMode.TRACK
     private var bluetoothLyricsEnabled: Boolean = false
@@ -73,19 +81,29 @@ class PlaybackController(
                 _state.update { it.copy(sleepTimer = SleepTimerState()) }
             }
             val current = findCurrentTrack(controller)
+            if (current == null) {
+                loadedLyricsTrackId = null
+                scrobbledTrackId = null
+                lastPushedBtLyric = null
+                _state.update { it.copy(lyrics = null, isLoadingLyrics = false, lyricOffsetMs = 0L) }
+                schedulePersistSnapshot()
+                return
+            }
+
+            // Ignore same-track transitions (e.g. playlist edits or Bluetooth lyric metadata updates)
+            if (current.id == loadedLyricsTrackId) {
+                return
+            }
+
             scrobbledTrackId = null
             lastPushedBtLyric = null
             _state.update { it.copy(lyricOffsetMs = 0L) }
             applyReplayGain(current)
-            if (current != null) {
-                loadLyricsFor(current)
-                if (current.sourceType == SourceType.NAVIDROME) {
-                    scope.launch(Dispatchers.IO) {
-                        libraryRepository.scrobble(current, submission = false)
-                    }
+            loadLyricsFor(current)
+            if (current.sourceType == SourceType.NAVIDROME) {
+                scope.launch(Dispatchers.IO) {
+                    libraryRepository.scrobble(current, submission = false)
                 }
-            } else {
-                _state.update { it.copy(lyrics = null, isLoadingLyrics = false) }
             }
             schedulePersistSnapshot()
         }
@@ -552,7 +570,13 @@ class PlaybackController(
                 }
             )
         }
-        HeliumWidgetProvider.updateAllWidgets(context, _state.value)
+        val updatedState = _state.value
+        val curId = updatedState.currentTrack?.id
+        if (curId != lastWidgetTrackId || updatedState.isPlaying != lastWidgetPlaying) {
+            lastWidgetTrackId = curId
+            lastWidgetPlaying = updatedState.isPlaying
+            HeliumWidgetProvider.updateAllWidgets(context, updatedState)
+        }
     }
 
     private fun findCurrentTrack(player: Player?): Track? {
@@ -566,10 +590,20 @@ class PlaybackController(
     }
 
     private fun loadLyricsFor(track: Track) {
+        if (loadedLyricsTrackId == track.id && (_state.value.isLoadingLyrics || _state.value.lyrics != null)) {
+            return
+        }
+        loadedLyricsTrackId = track.id
+        if (lyricsCache.containsKey(track.id)) {
+            lyricsJob?.cancel()
+            _state.update { it.copy(lyrics = lyricsCache[track.id], isLoadingLyrics = false) }
+            return
+        }
         lyricsJob?.cancel()
         lyricsJob = scope.launch {
             _state.update { it.copy(lyrics = null, isLoadingLyrics = true) }
             val result = libraryRepository.getLyrics(track).getOrNull()
+            lyricsCache[track.id] = result
             if (_state.value.currentTrack?.id == track.id) {
                 _state.update { it.copy(lyrics = result, isLoadingLyrics = false) }
             }

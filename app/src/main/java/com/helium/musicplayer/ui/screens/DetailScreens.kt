@@ -102,6 +102,7 @@ fun AlbumDetailScreen(
                         ) {
                             CoverArt(
                                 url = album.coverArtUrl,
+                                cacheKey = album.coverArtKey?.let { "cover:${album.sourceId}:$it" },
                                 contentDescription = album.title,
                                 cornerRadius = 12.dp,
                                 isAlbumPlaceholder = true,

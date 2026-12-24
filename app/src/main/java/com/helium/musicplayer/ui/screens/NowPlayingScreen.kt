@@ -140,7 +140,9 @@ fun NowPlayingScreen(
     var extractedTop by remember { mutableStateOf<Color?>(null) }
     var extractedMid by remember { mutableStateOf<Color?>(null) }
 
-    LaunchedEffect(track?.coverArtUrl, dynamicBackgroundEnabled) {
+    val coverCacheKey = track?.coverArtKey?.let { "cover:${track.sourceId}:$it" }
+
+    LaunchedEffect(track?.id, coverCacheKey, dynamicBackgroundEnabled) {
         if (!dynamicBackgroundEnabled || track?.coverArtUrl.isNullOrBlank()) {
             extractedTop = null
             extractedMid = null
@@ -150,6 +152,12 @@ fun NowPlayingScreen(
             runCatching {
                 val request = ImageRequest.Builder(context)
                     .data(track.coverArtUrl)
+                    .apply {
+                        if (!coverCacheKey.isNullOrBlank()) {
+                            memoryCacheKey(coverCacheKey)
+                            diskCacheKey(coverCacheKey)
+                        }
+                    }
                     .allowHardware(false)
                     .size(200)
                     .build()
@@ -291,25 +299,44 @@ fun NowPlayingScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
-                    .clickable { showLyrics = !showLyrics },
+                    .weight(1f),
                 contentAlignment = Alignment.Center
             ) {
                 if (!showLyrics) {
                     CoverArt(
                         url = track.coverArtUrl,
+                        cacheKey = coverCacheKey,
                         contentDescription = track.title,
                         cornerRadius = 22.dp,
                         modifier = Modifier
                             .fillMaxWidth(0.84f)
                             .aspectRatio(1f)
+                            .clickable { showLyrics = true }
                     )
                 } else {
+                    val activeLyricIndex = remember(
+                        playbackState.lyrics,
+                        playbackState.positionMs,
+                        playbackState.lyricOffsetMs
+                    ) {
+                        val lines = playbackState.lyrics?.syncedLines
+                        if (lines.isNullOrEmpty()) {
+                            0
+                        } else {
+                            val effectivePos = playbackState.positionMs + playbackState.lyricOffsetMs
+                            lines.indexOfLast { it.timestampMs <= effectivePos + 150L }.coerceAtLeast(0)
+                        }
+                    }
                     LyricsPanel(
-                        playbackState = playbackState,
+                        trackId = track.id,
+                        lyrics = playbackState.lyrics,
+                        isLoadingLyrics = playbackState.isLoadingLyrics,
+                        activeIndex = activeLyricIndex,
+                        lyricOffsetMs = playbackState.lyricOffsetMs,
                         onSeekTo = onSeekTo,
                         onAdjustOffset = onAdjustLyricOffset,
-                        onResetOffset = onResetLyricOffset
+                        onResetOffset = onResetLyricOffset,
+                        onSwitchToCover = { showLyrics = false }
                     )
                 }
             }
@@ -828,18 +855,22 @@ private fun EqualizerSheetContent(
 
 @Composable
 private fun LyricsPanel(
-    playbackState: PlaybackUiState,
+    trackId: String,
+    lyrics: com.helium.musicplayer.core.model.Lyrics?,
+    isLoadingLyrics: Boolean,
+    activeIndex: Int,
+    lyricOffsetMs: Long,
     onSeekTo: (Long) -> Unit,
     onAdjustOffset: (Long) -> Unit,
-    onResetOffset: () -> Unit
+    onResetOffset: () -> Unit,
+    onSwitchToCover: () -> Unit
 ) {
-    val lyrics = playbackState.lyrics
     Column(modifier = Modifier.fillMaxSize()) {
         if (lyrics != null && lyrics.isSynced) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 4.dp),
+                    .padding(bottom = 6.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -848,18 +879,24 @@ private fun LyricsPanel(
                     selected = false,
                     onClick = { onAdjustOffset(-500L) }
                 )
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 FilterPill(
-                    label = if (playbackState.lyricOffsetMs == 0L) "时间轴正常"
-                    else "%+.1fs".format(playbackState.lyricOffsetMs / 1000f),
-                    selected = playbackState.lyricOffsetMs != 0L,
+                    label = if (lyricOffsetMs == 0L) "时间轴正常"
+                    else "%+.1fs".format(lyricOffsetMs / 1000f),
+                    selected = lyricOffsetMs != 0L,
                     onClick = onResetOffset
                 )
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 FilterPill(
                     label = "+0.5s",
                     selected = false,
                     onClick = { onAdjustOffset(500L) }
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                FilterPill(
+                    label = "封面",
+                    selected = false,
+                    onClick = onSwitchToCover
                 )
             }
         }
@@ -871,12 +908,19 @@ private fun LyricsPanel(
             contentAlignment = Alignment.Center
         ) {
             when {
-                playbackState.isLoadingLyrics -> {
+                isLoadingLyrics -> {
                     CircularProgressIndicator(color = SaltTheme.colors.highlight)
                 }
 
                 lyrics == null || lyrics.isEmpty -> {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable(onClick = onSwitchToCover)
+                            .padding(24.dp),
+                        verticalArrangement = Arrangement.Center
+                    ) {
                         Text(
                             text = "暂无歌词",
                             fontSize = 18.sp,
@@ -893,14 +937,13 @@ private fun LyricsPanel(
                 }
 
                 lyrics.isSynced -> {
-                    val effectivePos = playbackState.positionMs + playbackState.lyricOffsetMs
-                    val activeIndex = lyrics.syncedLines.indexOfLast {
-                        it.timestampMs <= effectivePos + 150L
-                    }.coerceAtLeast(0)
-                    val listState = rememberLazyListState()
+                    val listState = remember(trackId) { androidx.compose.foundation.lazy.LazyListState() }
 
-                    LaunchedEffect(activeIndex) {
-                        listState.animateScrollToItem((activeIndex - 2).coerceAtLeast(0))
+                    LaunchedEffect(trackId, activeIndex) {
+                        val target = (activeIndex - 2).coerceAtLeast(0)
+                        if (target < lyrics.syncedLines.size) {
+                            listState.animateScrollToItem(target)
+                        }
                     }
 
                     LazyColumn(
@@ -909,8 +952,16 @@ private fun LyricsPanel(
                         contentPadding = PaddingValues(vertical = 48.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        itemsIndexed(lyrics.syncedLines) { index, line ->
+                        itemsIndexed(
+                            items = lyrics.syncedLines,
+                            key = { idx, line -> "${idx}_${line.timestampMs}" }
+                        ) { index, line ->
                             val isActive = index == activeIndex
+                            val mainColor by animateColorAsState(
+                                targetValue = if (isActive) SaltTheme.colors.highlight else SaltTheme.colors.subText,
+                                animationSpec = tween(220),
+                                label = "lyricMainColor"
+                            )
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -921,8 +972,8 @@ private fun LyricsPanel(
                             ) {
                                 Text(
                                     text = line.text,
-                                    color = if (isActive) SaltTheme.colors.highlight else SaltTheme.colors.subText,
-                                    fontSize = if (isActive) 20.sp else 16.sp,
+                                    color = mainColor,
+                                    fontSize = if (isActive) 19.sp else 16.sp,
                                     fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
                                     textAlign = TextAlign.Center
                                 )
@@ -935,7 +986,7 @@ private fun LyricsPanel(
                                         } else {
                                             SaltTheme.colors.subText.copy(alpha = 0.72f)
                                         },
-                                        fontSize = if (isActive) 14.sp else 13.sp,
+                                        fontSize = 13.sp,
                                         textAlign = TextAlign.Center
                                     )
                                 }
@@ -946,7 +997,9 @@ private fun LyricsPanel(
 
                 else -> {
                     LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable(onClick = onSwitchToCover),
                         contentPadding = PaddingValues(vertical = 24.dp)
                     ) {
                         item {
