@@ -24,6 +24,7 @@ enum class AppColorTheme(
     val lightAccentHex: Long,
     val darkAccentHex: Long
 ) {
+    WARM_SAND_OLIVE("暖砂橄榄金", 0xFF8A731F, 0xFFD4B84A),
     HELIUM_BLUE("氦蓝", 0xFF1A73E8, 0xFF64A9FF),
     SALT_TEAL("椒盐青", 0xFF00897B, 0xFF4DB6AC),
     SAKURA_ROSE("樱绯粉", 0xFFD81B60, 0xFFF06292),
@@ -93,7 +94,10 @@ data class Track(
     val offlineFilePath: String? = null,
     val replayGainTrackDb: Float? = null,
     val replayGainAlbumDb: Float? = null,
-    val replayGainPeak: Float? = null
+    val replayGainPeak: Float? = null,
+    val playCount: Int = 0,
+    val lastPlayedMs: Long? = null,
+    val createdMs: Long? = null
 ) {
     val isDownloadedOffline: Boolean
         get() = !offlineFilePath.isNullOrBlank()

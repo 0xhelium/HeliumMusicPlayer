@@ -68,4 +68,18 @@ class GitHubUpdateCheckerTest {
         assertTrue(info.apkDownloadUrl!!.endsWith(".apk"))
         assertEquals(30400000L, info.apkSizeBytes)
     }
+
+    @Test
+    fun `checkLatestRelease handles 404 with no releases gracefully`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(404))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+
+        val checker = GitHubUpdateChecker(
+            httpClient = OkHttpClient(),
+            apiBaseUrl = server.url("/").toString()
+        )
+        val info = checker.checkLatestRelease("0.3.0").getOrThrow()
+        assertFalse(info.hasUpdate)
+        assertEquals("0.3.0", info.latestVersion)
+    }
 }

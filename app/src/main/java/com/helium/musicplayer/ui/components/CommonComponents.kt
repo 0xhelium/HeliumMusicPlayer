@@ -75,30 +75,69 @@ import com.moriafly.salt.ui.SaltTheme
 import com.moriafly.salt.ui.Text
 import com.moriafly.salt.ui.UnstableSaltUiApi
 
+private val MonogramPalettes = listOf(
+    Color(0xFF4A6FA5) to Color(0xFF284B7A),
+    Color(0xFFB84A7A) to Color(0xFF832D58),
+    Color(0xFF3E7B67) to Color(0xFF225444),
+    Color(0xFF8A731F) to Color(0xFF5D4C12),
+    Color(0xFF6B5B95) to Color(0xFF45366B),
+    Color(0xFFAD5D3B) to Color(0xFF7B3B21)
+)
+
 @Composable
 fun CoverArt(
     url: String?,
     contentDescription: String?,
     modifier: Modifier = Modifier,
     cacheKey: String? = null,
-    cornerRadius: Dp = 10.dp,
+    cornerRadius: Dp = 6.dp,
     isAlbumPlaceholder: Boolean = false
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val shape = RoundedCornerShape(cornerRadius)
+    val label = contentDescription.orEmpty().trim()
+    val monogram = label.firstOrNull()?.uppercaseChar()?.toString()
+    val paletteIndex = remember(label) {
+        if (label.isEmpty()) 0 else kotlin.math.abs(label.hashCode()) % MonogramPalettes.size
+    }
+    val (cStart, cEnd) = MonogramPalettes[paletteIndex]
+
+    @Composable
+    fun FallbackArtwork() {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    androidx.compose.ui.graphics.Brush.linearGradient(listOf(cStart, cEnd))
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (!monogram.isNullOrBlank()) {
+                Text(
+                    text = monogram,
+                    color = Color.White.copy(alpha = 0.92f),
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            } else {
+                Icon(
+                    imageVector = if (isAlbumPlaceholder) Icons.Rounded.Album else Icons.Rounded.MusicNote,
+                    contentDescription = contentDescription,
+                    tint = Color.White.copy(alpha = 0.85f),
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+        }
+    }
+
     Box(
         modifier = modifier
             .clip(shape)
-            .background(SaltTheme.colors.highlight.copy(alpha = 0.10f)),
+            .background(SaltTheme.colors.highlight.copy(alpha = 0.08f)),
         contentAlignment = Alignment.Center
     ) {
         if (url.isNullOrBlank()) {
-            Icon(
-                imageVector = if (isAlbumPlaceholder) Icons.Rounded.Album else Icons.Rounded.MusicNote,
-                contentDescription = contentDescription,
-                tint = SaltTheme.colors.highlight.copy(alpha = 0.7f),
-                modifier = Modifier.size(26.dp)
-            )
+            FallbackArtwork()
         } else {
             val request = remember(url, cacheKey) {
                 coil.request.ImageRequest.Builder(context)
@@ -118,19 +157,8 @@ fun CoverArt(
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
-                error = {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (isAlbumPlaceholder) Icons.Rounded.Album else Icons.Rounded.MusicNote,
-                            contentDescription = contentDescription,
-                            tint = SaltTheme.colors.highlight.copy(alpha = 0.7f),
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-                }
+                loading = { FallbackArtwork() },
+                error = { FallbackArtwork() }
             )
         }
     }
@@ -432,6 +460,7 @@ fun MiniPlayerBar(
     playbackState: PlaybackUiState,
     onOpenNowPlaying: () -> Unit,
     onTogglePlayPause: () -> Unit,
+    onToggleStar: (Track) -> Unit,
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
     modifier: Modifier = Modifier
@@ -443,14 +472,17 @@ fun MiniPlayerBar(
 
     var horizontalDragTotal by remember { mutableFloatStateOf(0f) }
     var verticalDragTotal by remember { mutableFloatStateOf(0f) }
+    val ringTrackColor = SaltTheme.colors.stroke
+    val ringProgressColor = SaltTheme.colors.highlight
+    val shape = RoundedCornerShape(8.dp)
 
-    Column(
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 5.dp)
+            .clip(shape)
             .background(SaltTheme.colors.subBackground)
-            .border(Dp.Hairline, SaltTheme.colors.stroke, RoundedCornerShape(14.dp))
+            .border(Dp.Hairline, SaltTheme.colors.stroke, shape)
             .pointerInput(track.id) {
                 detectHorizontalDragGestures(
                     onDragStart = { horizontalDragTotal = 0f },
@@ -477,83 +509,97 @@ fun MiniPlayerBar(
                 )
             }
             .clickable(onClick = onOpenNowPlaying)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(2.dp)
-                .background(SaltTheme.colors.stroke)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(progress)
-                    .height(2.dp)
-                    .background(SaltTheme.colors.highlight)
+        CoverArt(
+            url = track.coverArtUrl,
+            cacheKey = track.coverArtKey?.let { "cover:${track.sourceId}:$it" },
+            contentDescription = track.title,
+            cornerRadius = 6.dp,
+            modifier = Modifier.size(44.dp)
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = track.title,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${track.artist} · ${track.album}",
+                color = SaltTheme.colors.subText,
+                style = SaltTheme.textStyles.sub,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
 
-        Row(
+        Spacer(modifier = Modifier.width(8.dp))
+
+        // Circular progress ring wrapping play/pause button
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .size(40.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onTogglePlayPause),
+            contentAlignment = Alignment.Center
         ) {
-            CoverArt(
-                url = track.coverArtUrl,
-                cacheKey = track.coverArtKey?.let { "cover:${track.sourceId}:$it" },
-                contentDescription = track.title,
-                cornerRadius = 8.dp,
-                modifier = Modifier.size(44.dp)
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = track.title,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+            androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                val strokePx = 2.5.dp.toPx()
+                drawArc(
+                    color = ringTrackColor,
+                    startAngle = 0f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokePx)
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    SourceChipBadge(
-                        sourceType = track.sourceType,
-                        label = if (track.sourceType == SourceType.LOCAL) "本地" else track.sourceName
+                drawArc(
+                    color = ringProgressColor,
+                    startAngle = -90f,
+                    sweepAngle = progress * 360f,
+                    useCenter = false,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(
+                        width = strokePx,
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round
                     )
-                    Text(
-                        text = track.artist,
-                        color = SaltTheme.colors.subText,
-                        style = SaltTheme.textStyles.sub,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                )
             }
-            if (playbackState.isBuffering) {
-                CircularProgressIndicator(
-                    modifier = Modifier
-                        .padding(horizontal = 8.dp)
-                        .size(22.dp),
-                    strokeWidth = 2.dp,
-                    color = SaltTheme.colors.highlight
-                )
-            } else {
-                IconButton(onClick = onTogglePlayPause) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(SaltTheme.colors.highlight),
+                contentAlignment = Alignment.Center
+            ) {
+                if (playbackState.isBuffering) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = SaltTheme.colors.onHighlight
+                    )
+                } else {
                     Icon(
                         imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = if (playbackState.isPlaying) "暂停" else "播放",
-                        tint = SaltTheme.colors.text
+                        tint = SaltTheme.colors.onHighlight,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
-            IconButton(onClick = onSkipNext) {
-                Icon(
-                    imageVector = Icons.Rounded.SkipNext,
-                    contentDescription = "下一曲",
-                    tint = SaltTheme.colors.text
-                )
-            }
+        }
+
+        IconButton(
+            onClick = { onToggleStar(track) },
+            modifier = Modifier.size(38.dp)
+        ) {
+            Icon(
+                imageVector = if (track.isStarred) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                contentDescription = if (track.isStarred) "取消收藏" else "收藏",
+                tint = if (track.isStarred) Color(0xFFE53935) else SaltTheme.colors.text.copy(alpha = 0.8f),
+                modifier = Modifier.size(21.dp)
+            )
         }
     }
 }
@@ -567,8 +613,8 @@ fun AlphabetIndexBar(
     if (letters.size < 4) return
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(SaltTheme.colors.subBackground.copy(alpha = 0.85f))
+            .clip(RoundedCornerShape(6.dp))
+            .background(SaltTheme.colors.subBackground.copy(alpha = 0.88f))
             .padding(horizontal = 3.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(1.dp)
@@ -764,17 +810,18 @@ fun FilterPill(
 ) {
     val bg = if (selected) SaltTheme.colors.highlight else SaltTheme.colors.subBackground
     val fg = if (selected) SaltTheme.colors.onHighlight else SaltTheme.colors.text
+    val shape = RoundedCornerShape(6.dp)
     Box(
         modifier = modifier
-            .clip(CircleShape)
+            .clip(shape)
             .background(bg)
             .border(
                 width = if (selected) 0.dp else Dp.Hairline,
                 color = if (selected) Color.Transparent else SaltTheme.colors.stroke,
-                shape = CircleShape
+                shape = shape
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 7.dp),
+            .padding(horizontal = 12.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(

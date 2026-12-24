@@ -1,7 +1,9 @@
 package com.helium.musicplayer.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -12,18 +14,29 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,10 +47,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.helium.musicplayer.core.model.ServerConfig
@@ -45,29 +61,31 @@ import com.helium.musicplayer.core.model.Track
 import com.helium.musicplayer.ui.components.AddToPlaylistSheet
 import com.helium.musicplayer.ui.components.AudioSpecsDialog
 import com.helium.musicplayer.ui.components.MiniPlayerBar
+import com.helium.musicplayer.ui.components.formatFileSize
 import com.helium.musicplayer.ui.screens.AlbumDetailScreen
 import com.helium.musicplayer.ui.screens.ArtistDetailScreen
+import com.helium.musicplayer.ui.screens.HomeScreen
 import com.helium.musicplayer.ui.screens.LibraryScreen
 import com.helium.musicplayer.ui.screens.NowPlayingScreen
 import com.helium.musicplayer.ui.screens.PlaylistDetailScreen
+import com.helium.musicplayer.ui.screens.PlaylistsTabScreen
 import com.helium.musicplayer.ui.screens.SearchScreen
 import com.helium.musicplayer.ui.screens.ServerEditorScreen
 import com.helium.musicplayer.ui.screens.SettingsScreen
 import com.helium.musicplayer.ui.theme.HeliumTheme
-import com.moriafly.salt.ui.BottomBar
-import com.moriafly.salt.ui.BottomBarItem
-import com.moriafly.salt.ui.ItemDivider
 import com.moriafly.salt.ui.SaltTheme
 import com.moriafly.salt.ui.Text
 import com.moriafly.salt.ui.UnstableSaltUiApi
 
-private enum class MainTab {
-    LIBRARY,
-    SEARCH,
-    SETTINGS
+private enum class MainTab(val label: String, val icon: ImageVector) {
+    HOME("首页", Icons.Rounded.Home),
+    LIBRARY("曲库", Icons.Rounded.LibraryMusic),
+    PLAYLISTS("歌单", Icons.AutoMirrored.Rounded.QueueMusic)
 }
 
 private sealed interface SubRoute {
+    data object Search : SubRoute
+    data object Settings : SubRoute
     data object AlbumDetail : SubRoute
     data object ArtistDetail : SubRoute
     data object PlaylistDetail : SubRoute
@@ -80,6 +98,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
     val context = LocalContext.current
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
     val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
+    val homeDashboardState by viewModel.homeDashboardState.collectAsStateWithLifecycle()
     val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
     val searchState by viewModel.searchState.collectAsStateWithLifecycle()
     val albumDetail by viewModel.albumDetail.collectAsStateWithLifecycle()
@@ -92,7 +111,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
 
-    var currentTab by rememberSaveable { mutableStateOf(MainTab.LIBRARY) }
+    var currentTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
     var subRouteStack by remember { mutableStateOf<List<SubRoute>>(emptyList()) }
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
     var specsDialogTrack by remember { mutableStateOf<Track?>(null) }
@@ -139,8 +158,8 @@ fun HeliumApp(viewModel: HeliumViewModel) {
         }
     }
 
-    LaunchedEffect(currentTab) {
-        if (currentTab == MainTab.SETTINGS) {
+    LaunchedEffect(subRouteStack) {
+        if (subRouteStack.lastOrNull() == SubRoute.Settings) {
             viewModel.refreshCacheSize()
         }
     }
@@ -182,6 +201,55 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                     val activeSubRoute = subRouteStack.lastOrNull()
                     if (activeSubRoute != null) {
                         when (activeSubRoute) {
+                            SubRoute.Search -> SearchScreen(
+                                state = searchState,
+                                currentTrackId = playbackState.currentTrack?.id,
+                                activeDownloads = activeDownloads,
+                                onBack = { popRoute() },
+                                onQueryChange = { viewModel.updateSearchQuery(it) },
+                                onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
+                                onPlayNext = { viewModel.playNext(it) },
+                                onAddToQueue = { viewModel.addToQueue(it) },
+                                onAddToPlaylist = { playlistPickerTrack = it },
+                                onDownloadOffline = { viewModel.downloadTrack(it) },
+                                onDeleteOffline = { viewModel.deleteOfflineTrack(it) },
+                                onShowSpecs = { specsDialogTrack = it },
+                                onToggleStar = { viewModel.toggleStarred(it) },
+                                onOpenAlbum = { album ->
+                                    viewModel.openAlbum(album)
+                                    pushRoute(SubRoute.AlbumDetail)
+                                },
+                                onOpenArtist = { artist ->
+                                    viewModel.openArtist(artist)
+                                    pushRoute(SubRoute.ArtistDetail)
+                                }
+                            )
+
+                            SubRoute.Settings -> SettingsScreen(
+                                preferences = preferences,
+                                hasLocalAudioPermission = hasLocalAudioPermission,
+                                streamCacheSizeBytes = streamCacheSizeBytes,
+                                coverCacheSizeBytes = coverCacheSizeBytes,
+                                offlineTracks = offlineTracks,
+                                onBack = { popRoute() },
+                                onAddServer = { pushRoute(SubRoute.ServerEditor(null)) },
+                                onEditServer = { server -> pushRoute(SubRoute.ServerEditor(server)) },
+                                onToggleLocalEnabled = { viewModel.setLocalEnabled(it) },
+                                onRequestLocalPermission = { requestPermissions() },
+                                onRescanLocal = { viewModel.refreshLibrary(clearLocalCache = true) },
+                                onSelectThemeMode = { viewModel.setThemeMode(it) },
+                                onSelectColorTheme = { viewModel.setColorTheme(it) },
+                                onToggleDynamicPlayerBg = { viewModel.setDynamicPlayerBackground(it) },
+                                onSelectReplayGainMode = { viewModel.setReplayGainMode(it) },
+                                onToggleBluetoothLyrics = { viewModel.setBluetoothLyricsEnabled(it) },
+                                onSelectCacheLimitMb = { viewModel.setStreamCacheLimitMb(it) },
+                                onClearStreamCache = { viewModel.clearStreamCache() },
+                                onClearCoverCache = { viewModel.clearCoverCache() },
+                                onClearAllOffline = { viewModel.clearAllOfflineDownloads() },
+                                updateState = updateState,
+                                onCheckForUpdates = { viewModel.checkForUpdates(manual = true) }
+                            )
+
                             SubRoute.AlbumDetail -> AlbumDetailScreen(
                                 state = albumDetail,
                                 currentTrackId = playbackState.currentTrack?.id,
@@ -237,6 +305,37 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                         }
                     } else {
                         when (currentTab) {
+                            MainTab.HOME -> HomeScreen(
+                                preferences = preferences,
+                                libraryState = libraryState,
+                                dashboardState = homeDashboardState,
+                                currentTrackId = playbackState.currentTrack?.id,
+                                onOpenSearch = { pushRoute(SubRoute.Search) },
+                                onOpenSettings = { pushRoute(SubRoute.Settings) },
+                                onRefresh = { viewModel.refreshLibrary(clearLocalCache = true) },
+                                onNavigateLibraryTab = { tab ->
+                                    viewModel.selectLibraryTab(tab)
+                                    currentTab = MainTab.LIBRARY
+                                },
+                                onNavigatePlaylistsTab = { currentTab = MainTab.PLAYLISTS },
+                                onPlayMix = { viewModel.playMix(it) },
+                                onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
+                                onToggleStar = { viewModel.toggleStarred(it) },
+                                onOpenAlbum = { album ->
+                                    viewModel.openAlbum(album)
+                                    pushRoute(SubRoute.AlbumDetail)
+                                },
+                                onOpenArtist = { artist ->
+                                    viewModel.openArtist(artist)
+                                    pushRoute(SubRoute.ArtistDetail)
+                                },
+                                onOpenPlaylist = { playlist ->
+                                    viewModel.openPlaylist(playlist)
+                                    pushRoute(SubRoute.PlaylistDetail)
+                                },
+                                onSelectStatsWindow = { viewModel.setStatsWindowDays(it) }
+                            )
+
                             MainTab.LIBRARY -> LibraryScreen(
                                 preferences = preferences,
                                 libraryState = libraryState,
@@ -275,88 +374,76 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                 onAddServer = { pushRoute(SubRoute.ServerEditor(null)) }
                             )
 
-                            MainTab.SEARCH -> SearchScreen(
-                                state = searchState,
-                                currentTrackId = playbackState.currentTrack?.id,
-                                activeDownloads = activeDownloads,
-                                onQueryChange = { viewModel.updateSearchQuery(it) },
-                                onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
-                                onPlayNext = { viewModel.playNext(it) },
-                                onAddToQueue = { viewModel.addToQueue(it) },
-                                onAddToPlaylist = { playlistPickerTrack = it },
-                                onDownloadOffline = { viewModel.downloadTrack(it) },
-                                onDeleteOffline = { viewModel.deleteOfflineTrack(it) },
-                                onShowSpecs = { specsDialogTrack = it },
-                                onToggleStar = { viewModel.toggleStarred(it) },
-                                onOpenAlbum = { album ->
-                                    viewModel.openAlbum(album)
-                                    pushRoute(SubRoute.AlbumDetail)
+                            MainTab.PLAYLISTS -> PlaylistsTabScreen(
+                                playlists = libraryState.playlists,
+                                writableSources = viewModel.getWritablePlaylistSources(),
+                                onOpenPlaylist = { playlist ->
+                                    viewModel.openPlaylist(playlist)
+                                    pushRoute(SubRoute.PlaylistDetail)
                                 },
-                                onOpenArtist = { artist ->
-                                    viewModel.openArtist(artist)
-                                    pushRoute(SubRoute.ArtistDetail)
-                                }
-                            )
-
-                            MainTab.SETTINGS -> SettingsScreen(
-                                preferences = preferences,
-                                hasLocalAudioPermission = hasLocalAudioPermission,
-                                streamCacheSizeBytes = streamCacheSizeBytes,
-                                coverCacheSizeBytes = coverCacheSizeBytes,
-                                offlineTracks = offlineTracks,
-                                onAddServer = { pushRoute(SubRoute.ServerEditor(null)) },
-                                onEditServer = { server -> pushRoute(SubRoute.ServerEditor(server)) },
-                                onToggleLocalEnabled = { viewModel.setLocalEnabled(it) },
-                                onRequestLocalPermission = { requestPermissions() },
-                                onRescanLocal = { viewModel.refreshLibrary(clearLocalCache = true) },
-                                onSelectThemeMode = { viewModel.setThemeMode(it) },
-                                onSelectColorTheme = { viewModel.setColorTheme(it) },
-                                onToggleDynamicPlayerBg = { viewModel.setDynamicPlayerBackground(it) },
-                                onSelectReplayGainMode = { viewModel.setReplayGainMode(it) },
-                                onToggleBluetoothLyrics = { viewModel.setBluetoothLyricsEnabled(it) },
-                                onSelectCacheLimitMb = { viewModel.setStreamCacheLimitMb(it) },
-                                onClearStreamCache = { viewModel.clearStreamCache() },
-                                onClearCoverCache = { viewModel.clearCoverCache() },
-                                onClearAllOffline = { viewModel.clearAllOfflineDownloads() },
-                                updateState = updateState,
-                                onCheckForUpdates = { viewModel.checkForUpdates(manual = true) }
+                                onCreatePlaylist = { sourceId, name -> viewModel.createPlaylist(sourceId, name) },
+                                onPlayMix = { viewModel.playMix(it) },
+                                onRefresh = { viewModel.refreshLibrary(clearLocalCache = false) }
                             )
                         }
                     }
                 }
 
-                // Swipeable MiniPlayerBar above BottomBar
+                // Subtle-corner MiniPlayerBar with circular progress play button & favorite button
                 if (playbackState.currentTrack != null && subRouteStack.lastOrNull() !is SubRoute.ServerEditor) {
                     MiniPlayerBar(
                         playbackState = playbackState,
                         onOpenNowPlaying = { showNowPlaying = true },
                         onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
+                        onToggleStar = { viewModel.toggleStarred(it) },
                         onSkipNext = { viewModel.playbackController.skipNext() },
                         onSkipPrevious = { viewModel.playbackController.skipPrevious() }
                     )
                 }
 
+                // Crisp subtle-corner Bottom Navigation Dock (首页 / 曲库 / 歌单)
                 if (subRouteStack.isEmpty()) {
-                    ItemDivider(startIndent = Dp.Hairline)
-                    BottomBar(modifier = Modifier.fillMaxWidth()) {
-                        BottomBarItem(
-                            state = currentTab == MainTab.LIBRARY,
-                            onClick = { currentTab = MainTab.LIBRARY },
-                            painter = rememberVectorPainter(Icons.Rounded.LibraryMusic),
-                            text = "曲库"
-                        )
-                        BottomBarItem(
-                            state = currentTab == MainTab.SEARCH,
-                            onClick = { currentTab = MainTab.SEARCH },
-                            painter = rememberVectorPainter(Icons.Rounded.Search),
-                            text = "搜索"
-                        )
-                        BottomBarItem(
-                            state = currentTab == MainTab.SETTINGS,
-                            onClick = { currentTab = MainTab.SETTINGS },
-                            painter = rememberVectorPainter(Icons.Rounded.Settings),
-                            text = "设置"
-                        )
+                    val dockShape = RoundedCornerShape(8.dp)
+                    val tabShape = RoundedCornerShape(6.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, bottom = 8.dp, top = 2.dp)
+                            .clip(dockShape)
+                            .background(SaltTheme.colors.subBackground)
+                            .border(Dp.Hairline, SaltTheme.colors.stroke, dockShape)
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        MainTab.entries.forEach { tab ->
+                            val selected = currentTab == tab
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(tabShape)
+                                    .background(
+                                        if (selected) SaltTheme.colors.highlight else Color.Transparent
+                                    )
+                                    .clickable { currentTab = tab }
+                                    .padding(vertical = 10.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = tab.icon,
+                                    contentDescription = tab.label,
+                                    tint = if (selected) SaltTheme.colors.onHighlight else SaltTheme.colors.subText,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = tab.label,
+                                    color = if (selected) SaltTheme.colors.onHighlight else SaltTheme.colors.subText,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -395,7 +482,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                 )
             }
 
-            // Floating toast banner for instant user feedback
+            // Crisp subtle-corner floating toast banner
             AnimatedVisibility(
                 visible = statusBanner != null,
                 enter = fadeIn(),
@@ -407,9 +494,9 @@ fun HeliumApp(viewModel: HeliumViewModel) {
             ) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
+                        .clip(RoundedCornerShape(6.dp))
                         .background(SaltTheme.colors.highlight)
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
                 ) {
                     Text(
                         text = statusBanner.orEmpty(),
@@ -442,13 +529,14 @@ fun HeliumApp(viewModel: HeliumViewModel) {
 
         val pendingUpdate = updateState.updateInfo
         if (updateState.showDialog && pendingUpdate != null) {
-            androidx.compose.material3.AlertDialog(
+            AlertDialog(
                 onDismissRequest = { if (!updateState.isDownloading) viewModel.dismissUpdateDialog() },
                 containerColor = SaltTheme.colors.subBackground,
+                shape = RoundedCornerShape(8.dp),
                 title = {
                     Text(
                         text = "发现新版本 ${pendingUpdate.latestVersion}",
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                        fontWeight = FontWeight.Bold
                     )
                 },
                 text = {
@@ -460,24 +548,20 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                         )
                         if (pendingUpdate.apkSizeBytes > 0L) {
                             Text(
-                                text = "安装包大小：${com.helium.musicplayer.ui.components.formatFileSize(pendingUpdate.apkSizeBytes)}",
+                                text = "安装包大小：${formatFileSize(pendingUpdate.apkSizeBytes)}",
                                 color = SaltTheme.colors.subText,
                                 style = SaltTheme.textStyles.sub
                             )
                         }
-                        androidx.compose.foundation.layout.Spacer(
-                            modifier = Modifier.padding(top = 8.dp)
-                        )
+                        Spacer(modifier = Modifier.padding(top = 8.dp))
                         Text(
                             text = pendingUpdate.releaseNotes.take(600),
                             color = SaltTheme.colors.text,
                             style = SaltTheme.textStyles.sub
                         )
                         if (updateState.isDownloading) {
-                            androidx.compose.foundation.layout.Spacer(
-                                modifier = Modifier.padding(top = 12.dp)
-                            )
-                            androidx.compose.material3.LinearProgressIndicator(
+                            Spacer(modifier = Modifier.padding(top = 12.dp))
+                            LinearProgressIndicator(
                                 progress = { updateState.downloadProgress.coerceIn(0f, 1f) },
                                 color = SaltTheme.colors.highlight,
                                 modifier = Modifier.fillMaxWidth()
@@ -491,7 +575,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                     }
                 },
                 confirmButton = {
-                    androidx.compose.material3.TextButton(
+                    TextButton(
                         enabled = !updateState.isDownloading,
                         onClick = {
                             if (pendingUpdate.apkDownloadUrl != null) {
@@ -499,10 +583,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                             } else {
                                 runCatching {
                                     context.startActivity(
-                                        android.content.Intent(
-                                            android.content.Intent.ACTION_VIEW,
-                                            android.net.Uri.parse(pendingUpdate.releaseUrl)
-                                        )
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(pendingUpdate.releaseUrl))
                                     )
                                 }
                                 viewModel.dismissUpdateDialog()
@@ -516,7 +597,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                     }
                 },
                 dismissButton = {
-                    androidx.compose.material3.TextButton(
+                    TextButton(
                         enabled = !updateState.isDownloading,
                         onClick = { viewModel.dismissUpdateDialog() }
                     ) {

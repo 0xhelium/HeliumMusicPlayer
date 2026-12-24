@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.helium.musicplayer.core.model.Album
 import com.helium.musicplayer.core.model.Artist
 import com.helium.musicplayer.core.model.Playlist
@@ -46,6 +48,9 @@ data class CachedTrackEntity(
     val replayGainTrackDb: Float?,
     val replayGainAlbumDb: Float?,
     val replayGainPeak: Float?,
+    val playCount: Int = 0,
+    val lastPlayedMs: Long? = null,
+    val createdMs: Long? = null,
     val cachedAt: Long
 )
 
@@ -113,6 +118,23 @@ data class OfflineTrackEntity(
     val localPath: String,
     val fileSizeBytes: Long,
     val downloadedAt: Long
+)
+
+@Entity(tableName = "play_history")
+data class PlayHistoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val trackId: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val albumId: String?,
+    val artistId: String?,
+    val sourceId: String,
+    val sourceName: String,
+    val coverArtUrl: String?,
+    val coverArtKey: String?,
+    val playedAtMs: Long,
+    val listenedMs: Long
 )
 
 @Dao
@@ -184,6 +206,16 @@ interface LibraryCacheDao {
 
     @Query("DELETE FROM offline_tracks")
     suspend fun clearAllOfflineTracks()
+
+    // Listening history for stats, streaks, and smart rediscovery
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPlayHistory(entry: PlayHistoryEntity)
+
+    @Query("SELECT * FROM play_history ORDER BY playedAtMs DESC LIMIT :limit")
+    fun observeRecentPlayHistory(limit: Int = 2000): Flow<List<PlayHistoryEntity>>
+
+    @Query("SELECT * FROM play_history WHERE playedAtMs >= :sinceMs ORDER BY playedAtMs DESC")
+    suspend fun getPlayHistorySince(sinceMs: Long): List<PlayHistoryEntity>
 }
 
 @Database(
@@ -193,21 +225,52 @@ interface LibraryCacheDao {
         CachedArtistEntity::class,
         CachedPlaylistEntity::class,
         LocalFavoriteEntity::class,
-        OfflineTrackEntity::class
+        OfflineTrackEntity::class,
+        PlayHistoryEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class HeliumDatabase : RoomDatabase() {
     abstract fun libraryCacheDao(): LibraryCacheDao
 
     companion object {
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE cached_tracks ADD COLUMN playCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE cached_tracks ADD COLUMN lastPlayedMs INTEGER")
+                db.execSQL("ALTER TABLE cached_tracks ADD COLUMN createdMs INTEGER")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS play_history (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        trackId TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        artist TEXT NOT NULL,
+                        album TEXT NOT NULL,
+                        albumId TEXT,
+                        artistId TEXT,
+                        sourceId TEXT NOT NULL,
+                        sourceName TEXT NOT NULL,
+                        coverArtUrl TEXT,
+                        coverArtKey TEXT,
+                        playedAtMs INTEGER NOT NULL,
+                        listenedMs INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun create(context: Context): HeliumDatabase {
             return Room.databaseBuilder(
                 context.applicationContext,
                 HeliumDatabase::class.java,
                 "helium_music.db"
-            ).fallbackToDestructiveMigration(dropAllTables = true).build()
+            )
+                .addMigrations(MIGRATION_1_2)
+                .fallbackToDestructiveMigration(dropAllTables = true)
+                .build()
         }
     }
 }
@@ -241,6 +304,9 @@ fun Track.toCachedEntity(now: Long = System.currentTimeMillis()): CachedTrackEnt
         replayGainTrackDb = replayGainTrackDb,
         replayGainAlbumDb = replayGainAlbumDb,
         replayGainPeak = replayGainPeak,
+        playCount = playCount,
+        lastPlayedMs = lastPlayedMs,
+        createdMs = createdMs,
         cachedAt = now
     )
 
@@ -273,7 +339,10 @@ fun CachedTrackEntity.toDomain(offlineMap: Map<String, String> = emptyMap()): Tr
         offlineFilePath = offlineMap[id],
         replayGainTrackDb = replayGainTrackDb,
         replayGainAlbumDb = replayGainAlbumDb,
-        replayGainPeak = replayGainPeak
+        replayGainPeak = replayGainPeak,
+        playCount = playCount,
+        lastPlayedMs = lastPlayedMs,
+        createdMs = createdMs
     )
 
 fun Album.toCachedEntity(now: Long = System.currentTimeMillis()): CachedAlbumEntity =
