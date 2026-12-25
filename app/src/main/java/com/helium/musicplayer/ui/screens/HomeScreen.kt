@@ -99,12 +99,8 @@ fun HomeScreen(
     libraryState: LibraryUiState,
     dashboardState: HomeDashboardUiState,
     aiInsightState: com.helium.musicplayer.ui.AiInsightUiState,
-    moodTagBuckets: Map<String, List<Track>> = emptyMap(),
-    taggedTrackCount: Int = 0,
-    isTaggingMoods: Boolean = false,
-    moodTagProgressText: String? = null,
-    moodTagError: String? = null,
     currentTrackId: String?,
+    isPlaying: Boolean = false,
     onOpenSearch: () -> Unit,
     onOpenSettings: () -> Unit,
     onRefresh: () -> Unit,
@@ -114,7 +110,6 @@ fun HomeScreen(
     onPlayMix: (MixKind) -> Unit,
     onOpenAiPlaylist: () -> Unit,
     onGenerateAiInsight: () -> Unit,
-    onTagMoods: () -> Unit = {},
     onOpenMonthlyReport: () -> Unit = {},
     onSaveBucketAsPlaylist: (title: String, tracks: List<Track>) -> Unit = { _, _ -> },
     onPlayTracks: (List<Track>, Int) -> Unit,
@@ -127,20 +122,10 @@ fun HomeScreen(
 ) {
     var arrivalMode by remember { mutableStateOf(0) } // 0 = 入库, 1 = 收藏
     var inspectedBucket by remember { mutableStateOf<Pair<String, List<Track>>?>(null) }
-    var showAiLogDialog by remember { mutableStateOf(false) }
 
     val enabledServers = preferences.servers.filter { it.enabled }
     val primaryServer = enabledServers.firstOrNull { it.id == preferences.selectedSourceFilter }
         ?: enabledServers.firstOrNull()
-    val serverHostLabel = remember(primaryServer, preferences.offlineModeEnabled) {
-        if (preferences.offlineModeEnabled) {
-            "纯离线曲库"
-        } else {
-            primaryServer?.baseUrl?.let { raw ->
-                runCatching { URI(raw).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: primaryServer.name
-            } ?: "本地曲库"
-        }
-    }
 
     val hour = remember { LocalTime.now().hour }
     val greeting = when (hour) {
@@ -160,7 +145,7 @@ fun HomeScreen(
         modifier = modifier
             .fillMaxSize()
             .background(SaltTheme.colors.background),
-        contentPadding = PaddingValues(bottom = 20.dp),
+        contentPadding = PaddingValues(bottom = 92.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // 1. Top Header Bar with live connection/offline status badge & quick actions
@@ -382,223 +367,6 @@ fun HomeScreen(
                                 fontWeight = FontWeight.Medium,
                                 fontSize = 13.sp
                             )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3.5 Scene Radio ("场景电台 · 按心情与场景一键开听")
-        if (preferences.showHomeMoodRadio) {
-            item {
-                val totalKnown = libraryState.tracks.size.coerceAtLeast(taggedTrackCount)
-                val progressFraction = if (totalKnown > 0) {
-                    (taggedTrackCount.toFloat() / totalKnown.toFloat()).coerceIn(0f, 1f)
-                } else 0f
-
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "场景电台",
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = if (taggedTrackCount > 0) {
-                                    "已智能归类 $taggedTrackCount / $totalKnown 首 · 曲库筛选也已联动"
-                                } else {
-                                    "按心情与场景一键开听 · 离线秒开"
-                                },
-                                color = SaltTheme.colors.subText,
-                                fontSize = 11.sp
-                            )
-                        }
-                        val remainingCount = (totalKnown - taggedTrackCount).coerceAtLeast(0)
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(
-                                    if (isTaggingMoods) Color(0xFFE53935).copy(alpha = 0.14f)
-                                    else SaltTheme.colors.highlight.copy(alpha = 0.14f)
-                                )
-                                .clickable {
-                                    if (isTaggingMoods) {
-                                        onTagMoods()
-                                    } else if (preferences.hasDeepSeekConfigured) {
-                                        onTagMoods()
-                                    } else {
-                                        onOpenSettings()
-                                    }
-                                }
-                                .padding(horizontal = 9.dp, vertical = 5.dp)
-                        ) {
-                            Text(
-                                text = when {
-                                    isTaggingMoods -> moodTagProgressText ?: "归类中 · 点此停止"
-                                    taggedTrackCount == 0 -> "一键全量分类"
-                                    remainingCount > 0 -> "继续分类 (剩 $remainingCount 首)"
-                                    else -> "已完成"
-                                },
-                                color = if (isTaggingMoods) Color(0xFFE53935) else SaltTheme.colors.highlight,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-
-                    if (!moodTagError.isNullOrBlank()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp)
-                                .clip(cardShape)
-                                .background(Color(0xFFE53935).copy(alpha = 0.08f))
-                                .border(Dp.Hairline, Color(0xFFE53935).copy(alpha = 0.35f), cardShape)
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "场景分类失败：$moodTagError",
-                                color = SaltTheme.colors.text,
-                                fontSize = 12.sp
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "查看诊断日志",
-                                    color = SaltTheme.colors.highlight,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(SaltTheme.colors.highlight.copy(alpha = 0.14f))
-                                        .clickable { showAiLogDialog = true }
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    if (moodTagBuckets.isEmpty()) {
-                        // Clear onboarding card explaining what AI categorization does and how to use it
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp)
-                                .clip(cardShape)
-                                .background(SaltTheme.colors.subBackground)
-                                .border(Dp.Hairline, SaltTheme.colors.stroke, cardShape)
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "让 AI 帮你的曲库自动分好场景电台",
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.sp
-                            )
-                            Text(
-                                text = "点击「开始分类」后，DeepSeek 会把曲库按 深夜 / 通勤 / 治愈 / 专注 / 复古 / 器乐 / 高燃 归类并永久存在本地。之后首页可一键随机连播，曲库页也可直接按场景筛选。",
-                                color = SaltTheme.colors.subText,
-                                fontSize = 11.sp
-                            )
-                        }
-                    } else {
-                        // Subtle progress bar showing categorization coverage
-                        if (taggedTrackCount < totalKnown) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp)
-                                    .height(3.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(SaltTheme.colors.stroke)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(progressFraction)
-                                        .height(3.dp)
-                                        .background(SaltTheme.colors.highlight)
-                                )
-                            }
-                        }
-
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 14.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            items(moodTagBuckets.entries.toList(), key = { "mood_${it.key}" }) { (tag, tracks) ->
-                                val sampleCover = tracks.firstOrNull { !it.coverArtUrl.isNullOrBlank() }
-                                val moodEmoji = when (tag) {
-                                    "深夜" -> "🌙"
-                                    "通勤" -> "🚇"
-                                    "治愈" -> "🌿"
-                                    "专注" -> "☕"
-                                    "复古" -> "📼"
-                                    "器乐" -> "🎹"
-                                    "高燃" -> "⚡"
-                                    else -> "🎵"
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .width(172.dp)
-                                        .clip(cardShape)
-                                        .background(SaltTheme.colors.subBackground)
-                                        .border(Dp.Hairline, SaltTheme.colors.stroke, cardShape)
-                                        .clickable { inspectedBucket = "$moodEmoji $tag 电台" to tracks }
-                                        .padding(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    CoverArt(
-                                        url = sampleCover?.coverArtUrl,
-                                        cacheKey = sampleCover?.coverArtKey?.let { "cover:${sampleCover.sourceId}:$it" },
-                                        contentDescription = tag,
-                                        cornerRadius = 6.dp,
-                                        modifier = Modifier.size(40.dp)
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "$moodEmoji $tag",
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 13.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "${tracks.size} 首 · 点▶连播",
-                                            fontSize = 10.sp,
-                                            color = SaltTheme.colors.subText,
-                                            maxLines = 1
-                                        )
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .size(28.dp)
-                                            .clip(CircleShape)
-                                            .background(SaltTheme.colors.highlight)
-                                            .clickable {
-                                                if (tracks.isNotEmpty()) onPlayTracks(tracks.shuffled(), 0)
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.PlayArrow,
-                                            contentDescription = "连播 $tag 电台",
-                                            tint = SaltTheme.colors.onHighlight,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-                            }
                         }
                     }
                 }
@@ -856,12 +624,6 @@ fun HomeScreen(
     }
 
     // Smart bucket bottom sheet inspection
-    if (showAiLogDialog) {
-        com.helium.musicplayer.ui.components.AiDiagnosticsLogDialog(
-            onDismiss = { showAiLogDialog = false }
-        )
-    }
-
     inspectedBucket?.let { (bucketTitle, tracks) ->
         ModalBottomSheet(
             onDismissRequest = { inspectedBucket = null },
@@ -943,6 +705,7 @@ fun HomeScreen(
                             TrackRow(
                                 track = t,
                                 isCurrent = t.id == currentTrackId,
+                                isPlaying = isPlaying,
                                 onClick = {
                                     onPlayTracks(tracks, tracks.indexOf(t).coerceAtLeast(0))
                                     inspectedBucket = null

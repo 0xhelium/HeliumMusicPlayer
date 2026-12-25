@@ -21,6 +21,14 @@ enum class PlayerCoverStyle(val label: String, val subtitle: String) {
 }
 
 @Serializable
+enum class MiniPlayerStyle(val label: String, val subtitle: String) {
+    FROSTED_GLASS("毛玻璃", "霜化半透明层 + 高光细描边"),
+    TRANSLUCENT("半透明轻盈", "高通透玻璃感，底图自然透出"),
+    ADAPTIVE_GLOW("封面流光", "实时提取封面主色柔和渐变"),
+    CLASSIC_SOLID("经典实体", "不透明实色悬浮卡片，高对比易读")
+}
+
+@Serializable
 enum class LocalScanMode(val label: String) {
     ALL("全部扫描"),
     INCLUDE_ONLY("仅扫描指定目录"),

@@ -31,13 +31,14 @@ object VivoOriginOsCard {
 
     const val ROOT_ID = "VIVO_MUSIC_MIX_ROOT"
 
-    // Capability bitmask reported in MediaMetadata extras (Long)
+    // Capability bitmask reported in MediaMetadata extras (Long): full bit0~11 = 4095L
     const val KEY_SUPPORT_EVENT = "vivomusicmix.media.metadata.support_event"
     private const val EVENT_PLAY_CONTROL = 1L
     private const val EVENT_MUSIC_INFO = 1L shl 1
     private const val EVENT_MUSIC_IMAGE = 1L shl 2
     private const val EVENT_LYRICS = 1L shl 3
     private const val EVENT_SEEK_POSITION = 1L shl 4
+    private const val EVENT_CUSTOM_COLOR = 1L shl 5
     private const val EVENT_FAVORITE = 1L shl 6
     private const val EVENT_LOOP_MODE = 1L shl 7
     private const val EVENT_LIST_CURRENT = 1L shl 8
@@ -51,6 +52,7 @@ object VivoOriginOsCard {
             EVENT_MUSIC_IMAGE or
             EVENT_LYRICS or
             EVENT_SEEK_POSITION or
+            EVENT_CUSTOM_COLOR or
             EVENT_FAVORITE or
             EVENT_LOOP_MODE or
             EVENT_LIST_CURRENT or
@@ -63,6 +65,7 @@ object VivoOriginOsCard {
     const val ACTION_LRC_CHANGE = "vivomusicmix.extra.lrc_change"
     const val EXTRA_KEY_LYRIC = "vivomusicmix.extra.key.lyric"
     const val EXTRA_KEY_MEDIA_ID = "vivomusicmix.extra.key.meidia_id"
+    const val KEY_UCAR_LYRICS_WHOLE = "ucar.media.metadata.LYRICS_WHOLE"
 
     // Loop mode sync & custom action
     const val ACTION_PLAY_MODE = "vivomusicmix.media.action.PLAY_MODE"
@@ -81,7 +84,7 @@ object VivoOriginOsCard {
     const val EMPTY_LIST_MEDIA_ID = "vivomusicmix:empty"
 
     const val PAGE_SIZE = 50
-    const val LYRICS_RESEND_INTERVAL_MS = 4_000L
+    const val LYRICS_RESEND_INTERVAL_MS = 25_000L
 
     fun isVivoOrIqooDevice(manufacturer: String = Build.MANUFACTURER ?: ""): Boolean {
         val m = manufacturer.lowercase(Locale.ROOT)

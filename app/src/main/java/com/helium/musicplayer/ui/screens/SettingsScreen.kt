@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.sp
 import com.helium.musicplayer.BuildConfig
 import com.helium.musicplayer.core.model.AppColorTheme
 import com.helium.musicplayer.core.model.LocalScanMode
+import com.helium.musicplayer.core.model.MiniPlayerStyle
 import com.helium.musicplayer.core.model.PlayerCoverStyle
 import com.helium.musicplayer.core.model.ReplayGainMode
 import com.helium.musicplayer.core.model.ServerConfig
@@ -114,6 +115,7 @@ fun SettingsScreen(
     onSelectThemeMode: (ThemeMode) -> Unit,
     onSelectColorTheme: (AppColorTheme) -> Unit,
     onSelectCoverStyle: (PlayerCoverStyle) -> Unit = {},
+    onSelectMiniPlayerStyle: (MiniPlayerStyle) -> Unit = {},
     onToggleDynamicPlayerBg: (Boolean) -> Unit,
     onSelectReplayGainMode: (ReplayGainMode) -> Unit,
     onToggleBluetoothLyrics: (Boolean) -> Unit,
@@ -122,8 +124,6 @@ fun SettingsScreen(
     onToggleAutoplay: (Boolean) -> Unit,
     onSelectCrossfadeSec: (Int) -> Unit,
     onToggleLyricAlignmentLeft: (Boolean) -> Unit,
-    onToggleShowHomeMoodRadio: (Boolean) -> Unit = {},
-    onClearMoodTags: () -> Unit = {},
     onUpdateMetadataEnrich: (
         enabled: Boolean?,
         covers: Boolean?,
@@ -397,7 +397,7 @@ fun SettingsScreen(
             }
         }
 
-        ItemOuterTitle(text = "AI 智能歌单与场景电台（DeepSeek）")
+        ItemOuterTitle(text = "AI 智能歌单（DeepSeek）")
         RoundedColumn {
             Item(
                 onClick = { showAdvancedAi = !showAdvancedAi },
@@ -495,26 +495,11 @@ fun SettingsScreen(
                 }
             }
             ItemDivider()
-            ItemSwitcher(
-                state = preferences.showHomeMoodRadio,
-                onChange = onToggleShowHomeMoodRadio,
-                text = "首页显示「场景电台」模块",
-                sub = "关闭后首页不再显示 AI 场景电台，可保持首页更精简"
-            )
-            ItemDivider()
-            Item(
-                onClick = onClearMoodTags,
-                text = "重置本地场景分类标签",
-                sub = "清空已保存在本地的 AI 情绪场景归类数据",
-                iconPainter = rememberVectorPainter(Icons.Rounded.DeleteSweep),
-                arrowType = ItemArrowType.None
-            )
-            ItemDivider()
             var showAiLogsDialog by remember { mutableStateOf(false) }
             Item(
                 onClick = { showAiLogsDialog = true },
                 text = "查看 AI 调用诊断日志",
-                sub = "排查 DeepSeek 歌单生成或场景分类报错、查看原始返回与复制日志",
+                sub = "排查 DeepSeek 歌单生成报错、查看原始返回与复制日志",
                 iconPainter = rememberVectorPainter(Icons.Rounded.AutoAwesome)
             )
             if (showAiLogsDialog) {
@@ -549,6 +534,30 @@ fun SettingsScreen(
                         )
                     }
                 }
+
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "悬浮播放条（Music Bar）样式",
+                    color = SaltTheme.colors.subText,
+                    style = SaltTheme.textStyles.sub
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MiniPlayerStyle.entries.forEach { style ->
+                        FilterPill(
+                            label = style.label,
+                            selected = preferences.miniPlayerStyle == style,
+                            onClick = { onSelectMiniPlayerStyle(style) }
+                        )
+                    }
+                }
+                Text(
+                    text = preferences.miniPlayerStyle.subtitle,
+                    color = SaltTheme.colors.subText,
+                    fontSize = 11.sp
+                )
 
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
@@ -873,7 +882,7 @@ fun SettingsScreen(
             ItemDivider()
             ItemValue(
                 text = "支持协议",
-                sub = "本地指定目录 · Navidrome · Jellyfin · WebDAV · Google Drive"
+                sub = "本地指定目录 · Navidrome · Jellyfin · WebDAV"
             )
             ItemDivider()
             ItemValue(
@@ -882,7 +891,7 @@ fun SettingsScreen(
             )
         }
 
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(92.dp))
     }
 
     if (showLocalFolderSheet) {

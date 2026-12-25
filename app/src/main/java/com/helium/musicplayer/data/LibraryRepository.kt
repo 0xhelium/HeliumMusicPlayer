@@ -14,7 +14,6 @@ import com.helium.musicplayer.data.db.toCachedEntity
 import com.helium.musicplayer.data.db.toDomain
 import com.helium.musicplayer.source.MusicSource
 import com.helium.musicplayer.source.RemoteAuthHeaderStore
-import com.helium.musicplayer.source.googledrive.GoogleDriveMusicSource
 import com.helium.musicplayer.source.jellyfin.JellyfinMusicSource
 import com.helium.musicplayer.source.navidrome.NavidromeMusicSource
 import com.helium.musicplayer.source.webdav.WebDavMusicSource
@@ -52,7 +51,7 @@ class LibraryRepository(
         const val ALBUM_PAGE_SIZE = 200
     }
 
-    private val remoteSources = mutableMapOf<String, MusicSource>()
+    private val remoteSources = java.util.concurrent.ConcurrentHashMap<String, MusicSource>()
 
     private fun createRemoteSource(cfg: ServerConfig): MusicSource {
         remoteSourceFactory?.let { return it(cfg) }
@@ -60,19 +59,23 @@ class LibraryRepository(
             SourceType.NAVIDROME -> NavidromeMusicSource(cfg, httpClient, networkMonitor)
             SourceType.JELLYFIN -> JellyfinMusicSource(cfg, httpClient, networkMonitor)
             SourceType.WEBDAV -> WebDavMusicSource(cfg, httpClient, authStore, networkMonitor)
-            SourceType.GOOGLE_DRIVE -> GoogleDriveMusicSource(cfg, httpClient, authStore, cacheDao)
+            SourceType.GOOGLE_DRIVE,
             SourceType.LOCAL -> localSource
         }
     }
 
     fun syncSources(servers: List<ServerConfig>, localEnabled: Boolean): List<MusicSource> {
-        remoteSources.clear()
-        servers.filter { it.enabled }.forEach { cfg ->
-            remoteSources[cfg.id] = createRemoteSource(cfg)
+        val enabledConfigs = servers.filter { it.enabled && it.type != SourceType.GOOGLE_DRIVE }
+        val activeIds = enabledConfigs.map { it.id }.toSet()
+        remoteSources.keys.retainAll(activeIds)
+        val orderedRemotes = enabledConfigs.map { cfg ->
+            val src = createRemoteSource(cfg)
+            remoteSources[cfg.id] = src
+            src
         }
         return buildList {
             if (localEnabled) add(localSource)
-            addAll(remoteSources.values)
+            addAll(orderedRemotes)
         }
     }
 
@@ -142,12 +145,18 @@ class LibraryRepository(
         val perSourceResults = sources.map { source ->
             async {
                 val countsDeferred = async { source.getLibraryCounts().getOrNull() }
-                val tracksRes = source.getTracks(limit = TRACK_PAGE_SIZE, offset = 0)
-                val albumsRes = source.getAlbums(type = albumListType, size = ALBUM_PAGE_SIZE, offset = 0)
-                val artistsRes = source.getArtists()
-                val playlistsRes = source.getPlaylists()
-                val starredRes = source.getStarredTracks()
+                val tracksDeferred = async { source.getTracks(limit = TRACK_PAGE_SIZE, offset = 0) }
+                val albumsDeferred = async { source.getAlbums(type = albumListType, size = ALBUM_PAGE_SIZE, offset = 0) }
+                val artistsDeferred = async { source.getArtists() }
+                val playlistsDeferred = async { source.getPlaylists() }
+                val starredDeferred = async { source.getStarredTracks() }
+
                 val exactCounts = countsDeferred.await()
+                val tracksRes = tracksDeferred.await()
+                val albumsRes = albumsDeferred.await()
+                val artistsRes = artistsDeferred.await()
+                val playlistsRes = playlistsDeferred.await()
+                val starredRes = starredDeferred.await()
 
                 val tracks = tracksRes.getOrDefault(emptyList()).applyOfflinePaths(offlineMap)
                 val albums = albumsRes.getOrDefault(emptyList())

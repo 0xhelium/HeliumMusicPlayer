@@ -127,7 +127,7 @@ fun PlaylistsTabScreen(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 20.dp)
+            contentPadding = PaddingValues(bottom = 96.dp)
         ) {
             item { ItemOuterTitle(text = "智能混音与 AI 策展") }
             item {

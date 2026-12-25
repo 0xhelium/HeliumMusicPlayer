@@ -52,14 +52,6 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data
-                    android:scheme="com.helium.musicplayer"
-                    android:host="oauth2redirect" />
-            </intent-filter>
         </activity>
 
         <service
@@ -70,12 +62,8 @@
                 <action android:name="androidx.media3.session.MediaLibraryService" />
                 <action android:name="androidx.media3.session.MediaSessionService" />
                 <action android:name="android.media.browse.MediaBrowserService" />
-                <action android:name="android.intent.action.MEDIA_BUTTON" />
-            </intent-filter>
-            <!-- vivo / iQOO OriginOS 原子随身听 & 原子岛自动发现与协作绑定 -->
-            <intent-filter>
                 <action android:name="com.vivo.musicwidgetmix.support.service" />
-                <category android:name="android.intent.category.DEFAULT" />
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
             </intent-filter>
         </service>
 

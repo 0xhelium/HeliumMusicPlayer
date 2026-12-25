@@ -45,7 +45,9 @@ class VivoOriginOsCardTest {
         assertEquals("vivomusicmix.extra.lrc_change", VivoOriginOsCard.ACTION_LRC_CHANGE)
         assertEquals("vivomusicmix.extra.key.lyric", VivoOriginOsCard.EXTRA_KEY_LYRIC)
 
-        // Capability mask includes lyrics (bit3=8), favorite (bit6=64), loop (bit7=128), lists (256|512|1024)
+        // Capability mask matches full vivo OriginOS capability bitmask (4095 = 0xFFF)
+        assertEquals(4095L, VivoOriginOsCard.SUPPORTED_EVENTS)
+        assertEquals("ucar.media.metadata.LYRICS_WHOLE", VivoOriginOsCard.KEY_UCAR_LYRICS_WHOLE)
         assertTrue((VivoOriginOsCard.SUPPORTED_EVENTS and 8L) != 0L)
         assertTrue((VivoOriginOsCard.SUPPORTED_EVENTS and 64L) != 0L)
         assertTrue((VivoOriginOsCard.SUPPORTED_EVENTS and 128L) != 0L)
@@ -67,12 +69,20 @@ class VivoOriginOsCardTest {
     }
 
     @Test
-    fun equalizerLocalizePresetName_mapsStandardPresetsToChinese() {
+    fun equalizerLocalizePresetName_mapsStandardAndOemPresetsToChinese() {
         assertEquals("标准", EqualizerController.localizePresetName("Normal"))
         assertEquals("古典", EqualizerController.localizePresetName("Classical"))
         assertEquals("摇滚", EqualizerController.localizePresetName("Rock"))
         assertEquals("流行", EqualizerController.localizePresetName("Pop"))
         assertEquals("低音增强", EqualizerController.localizePresetName("Bass Boost"))
+        assertEquals("轻摇滚", EqualizerController.localizePresetName("Soft_Rock"))
+        assertEquals("大型音乐厅", EqualizerController.localizePresetName("Large Hall"))
+        assertEquals("高低音增强", EqualizerController.localizePresetName("Full Bass & Treble"))
+        assertEquals("现场", EqualizerController.localizePresetName("Live"))
+        assertEquals("耳机优化", EqualizerController.localizePresetName("Headphones"))
+        assertEquals("超重低音", EqualizerController.localizePresetName("Mega-Bass"))
+        assertEquals("自定义 1", EqualizerController.localizePresetName("User 1"))
+        assertEquals("预设 2", EqualizerController.localizePresetName("Preset 2"))
         assertEquals("自定义音效", EqualizerController.localizePresetName("自定义音效"))
     }
 }

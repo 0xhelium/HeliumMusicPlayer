@@ -11,10 +11,12 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.helium.musicplayer.core.model.AppColorTheme
 import com.helium.musicplayer.core.model.LocalScanMode
+import com.helium.musicplayer.core.model.MiniPlayerStyle
 import com.helium.musicplayer.core.model.PlayerCoverStyle
 import com.helium.musicplayer.core.model.ReplayGainMode
 import com.helium.musicplayer.core.model.SavedPlaybackSnapshot
 import com.helium.musicplayer.core.model.ServerConfig
+import com.helium.musicplayer.core.model.SourceType
 import com.helium.musicplayer.core.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -34,6 +36,7 @@ data class AppPreferences(
     val colorTheme: AppColorTheme = AppColorTheme.WARM_SAND_OLIVE,
     val dynamicPlayerBackground: Boolean = true,
     val playerCoverStyle: PlayerCoverStyle = PlayerCoverStyle.CLASSIC,
+    val miniPlayerStyle: MiniPlayerStyle = MiniPlayerStyle.FROSTED_GLASS,
     val playbackSpeed: Float = 1.0f,
     val replayGainMode: ReplayGainMode = ReplayGainMode.TRACK,
     val bluetoothLyricsEnabled: Boolean = false,
@@ -48,7 +51,6 @@ data class AppPreferences(
     val crossfadeDurationSec: Int = 0,
     val lyricAlignmentLeft: Boolean = false,
     val searchHistory: List<String> = emptyList(),
-    val showHomeMoodRadio: Boolean = true,
     // Public Metadata Enrichment settings
     val metadataEnrichEnabled: Boolean = true,
     val enrichCoversEnabled: Boolean = true,
@@ -92,6 +94,7 @@ class ServerConfigStore(private val context: Context) {
         val COLOR_THEME = stringPreferencesKey("color_theme")
         val DYNAMIC_PLAYER_BG = booleanPreferencesKey("dynamic_player_bg")
         val PLAYER_COVER_STYLE = stringPreferencesKey("player_cover_style")
+        val MINI_PLAYER_STYLE = stringPreferencesKey("mini_player_style")
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
         val REPLAY_GAIN_MODE = stringPreferencesKey("replay_gain_mode")
         val BLUETOOTH_LYRICS = booleanPreferencesKey("bluetooth_lyrics")
@@ -107,7 +110,6 @@ class ServerConfigStore(private val context: Context) {
         val CROSSFADE_DURATION_SEC = intPreferencesKey("crossfade_duration_sec")
         val LYRIC_ALIGNMENT_LEFT = booleanPreferencesKey("lyric_alignment_left")
         val SEARCH_HISTORY_JSON = stringPreferencesKey("search_history_json")
-        val SHOW_HOME_MOOD_RADIO = booleanPreferencesKey("show_home_mood_radio")
 
         val METADATA_ENRICH_ENABLED = booleanPreferencesKey("metadata_enrich_enabled")
         val ENRICH_COVERS_ENABLED = booleanPreferencesKey("enrich_covers_enabled")
@@ -138,6 +140,9 @@ class ServerConfigStore(private val context: Context) {
         val coverStyle = prefs[Keys.PLAYER_COVER_STYLE]?.let {
             runCatching { PlayerCoverStyle.valueOf(it) }.getOrNull()
         } ?: PlayerCoverStyle.CLASSIC
+        val miniPlayerStyle = prefs[Keys.MINI_PLAYER_STYLE]?.let {
+            runCatching { MiniPlayerStyle.valueOf(it) }.getOrNull()
+        } ?: MiniPlayerStyle.FROSTED_GLASS
         val replayGainMode = prefs[Keys.REPLAY_GAIN_MODE]?.let {
             runCatching { ReplayGainMode.valueOf(it) }.getOrNull()
         } ?: ReplayGainMode.TRACK
@@ -147,15 +152,22 @@ class ServerConfigStore(private val context: Context) {
         val searchHistory = decodeStringList(prefs[Keys.SEARCH_HISTORY_JSON])
         val includedFolders = decodeStringList(prefs[Keys.LOCAL_INCLUDED_FOLDERS_JSON])
         val excludedFolders = decodeStringList(prefs[Keys.LOCAL_EXCLUDED_FOLDERS_JSON])
+        val rawFilter = prefs[Keys.SOURCE_FILTER] ?: AppPreferences.SOURCE_FILTER_ALL
+        val validFilter = if (
+            rawFilter == AppPreferences.SOURCE_FILTER_ALL ||
+            rawFilter == "local" ||
+            servers.any { it.id == rawFilter }
+        ) rawFilter else AppPreferences.SOURCE_FILTER_ALL
 
         AppPreferences(
             servers = servers,
             localEnabled = prefs[Keys.LOCAL_ENABLED] ?: true,
-            selectedSourceFilter = prefs[Keys.SOURCE_FILTER] ?: AppPreferences.SOURCE_FILTER_ALL,
+            selectedSourceFilter = validFilter,
             themeMode = themeMode,
             colorTheme = colorTheme,
             dynamicPlayerBackground = prefs[Keys.DYNAMIC_PLAYER_BG] ?: true,
             playerCoverStyle = coverStyle,
+            miniPlayerStyle = miniPlayerStyle,
             playbackSpeed = (prefs[Keys.PLAYBACK_SPEED] ?: 1.0f).coerceIn(0.5f, 2.0f),
             replayGainMode = replayGainMode,
             bluetoothLyricsEnabled = prefs[Keys.BLUETOOTH_LYRICS] ?: false,
@@ -173,7 +185,6 @@ class ServerConfigStore(private val context: Context) {
             crossfadeDurationSec = (prefs[Keys.CROSSFADE_DURATION_SEC] ?: 0).coerceIn(0, 8),
             lyricAlignmentLeft = prefs[Keys.LYRIC_ALIGNMENT_LEFT] ?: false,
             searchHistory = searchHistory,
-            showHomeMoodRadio = prefs[Keys.SHOW_HOME_MOOD_RADIO] ?: true,
             metadataEnrichEnabled = prefs[Keys.METADATA_ENRICH_ENABLED] ?: true,
             enrichCoversEnabled = prefs[Keys.ENRICH_COVERS_ENABLED] ?: true,
             enrichLyricsEnabled = prefs[Keys.ENRICH_LYRICS_ENABLED] ?: true,
@@ -235,6 +246,10 @@ class ServerConfigStore(private val context: Context) {
         context.heliumDataStore.edit { it[Keys.PLAYER_COVER_STYLE] = style.name }
     }
 
+    suspend fun setMiniPlayerStyle(style: MiniPlayerStyle) {
+        context.heliumDataStore.edit { it[Keys.MINI_PLAYER_STYLE] = style.name }
+    }
+
     suspend fun setPlaybackSpeed(speed: Float) {
         context.heliumDataStore.edit { it[Keys.PLAYBACK_SPEED] = speed.coerceIn(0.5f, 2.0f) }
     }
@@ -269,10 +284,6 @@ class ServerConfigStore(private val context: Context) {
 
     suspend fun setLyricAlignmentLeft(leftAligned: Boolean) {
         context.heliumDataStore.edit { it[Keys.LYRIC_ALIGNMENT_LEFT] = leftAligned }
-    }
-
-    suspend fun setShowHomeMoodRadio(show: Boolean) {
-        context.heliumDataStore.edit { it[Keys.SHOW_HOME_MOOD_RADIO] = show }
     }
 
     suspend fun updateMetadataEnrichConfig(
@@ -379,6 +390,7 @@ class ServerConfigStore(private val context: Context) {
         if (raw.isNullOrBlank()) return emptyList()
         return runCatching { json.decodeFromString<List<ServerConfig>>(raw) }
             .getOrDefault(emptyList())
+            .filterNot { it.type == SourceType.GOOGLE_DRIVE }
     }
 
     private fun decodeStringList(raw: String?): List<String> {

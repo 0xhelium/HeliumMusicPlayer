@@ -10,7 +10,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -27,16 +27,21 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -52,6 +57,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -63,6 +69,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -89,6 +96,8 @@ import com.helium.musicplayer.ui.theme.HeliumTheme
 import com.moriafly.salt.ui.SaltTheme
 import com.moriafly.salt.ui.Text
 import com.moriafly.salt.ui.UnstableSaltUiApi
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 private enum class MainTab(val label: String, val icon: ImageVector) {
     HOME("首页", Icons.Rounded.Home),
@@ -109,6 +118,7 @@ private sealed interface SubRoute {
 @Composable
 fun HeliumApp(viewModel: HeliumViewModel) {
     val context = LocalContext.current
+    val appScope = rememberCoroutineScope()
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
     val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
     val homeDashboardState by viewModel.homeDashboardState.collectAsStateWithLifecycle()
@@ -124,17 +134,13 @@ fun HeliumApp(viewModel: HeliumViewModel) {
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val aiPlaylistState by viewModel.aiPlaylistState.collectAsStateWithLifecycle()
     val aiInsightState by viewModel.aiInsightState.collectAsStateWithLifecycle()
-    val moodTagBuckets by viewModel.moodTagBuckets.collectAsStateWithLifecycle()
-    val taggedTrackCount by viewModel.taggedTrackCount.collectAsStateWithLifecycle()
-    val isTaggingMoods by viewModel.isTaggingMoods.collectAsStateWithLifecycle()
-    val moodTagProgressText by viewModel.moodTagProgressText.collectAsStateWithLifecycle()
-    val moodTagError by viewModel.moodTagError.collectAsStateWithLifecycle()
     val artistAvatarMap by viewModel.artistAvatarMap.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
 
-    var currentTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
+    val mainPagerState = rememberPagerState(initialPage = 0, pageCount = { MainTab.entries.size })
     var subRouteStack by remember { mutableStateOf<List<SubRoute>>(emptyList()) }
     var showNowPlaying by rememberSaveable { mutableStateOf(false) }
+    var dismissedNowPlayingByGesture by remember { mutableStateOf(false) }
     var nowPlayingDismissFraction by remember { mutableFloatStateOf(0f) }
     var showAiPlaylistSheet by remember { mutableStateOf(false) }
     var showMonthlyReport by remember { mutableStateOf(false) }
@@ -163,6 +169,27 @@ fun HeliumApp(viewModel: HeliumViewModel) {
         hasLocalAudioPermission = granted
         if (granted) {
             viewModel.refreshLibrary(clearLocalCache = true)
+        }
+    }
+
+    // Proactively request POST_NOTIFICATIONS on Android 13+ so Media3's MediaStyle notification
+    // is active for system media controls & vivo OriginOS Atomic Player recognition.
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* Media3 updates notification automatically once granted */ }
+
+    var hasPromptedNotificationPermission by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !hasPromptedNotificationPermission &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            hasPromptedNotificationPermission = true
+            runCatching {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
     }
 
@@ -198,6 +225,17 @@ fun HeliumApp(viewModel: HeliumViewModel) {
         subRouteStack = subRouteStack + route
     }
 
+    fun openSearch() {
+        viewModel.clearSearchState()
+        pushRoute(SubRoute.Search)
+    }
+
+    fun navigateToMainTab(tab: MainTab) {
+        appScope.launch {
+            mainPagerState.animateScrollToPage(tab.ordinal)
+        }
+    }
+
     fun popRoute() {
         if (subRouteStack.isNotEmpty()) {
             subRouteStack = subRouteStack.dropLast(1)
@@ -206,6 +244,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
 
     BackHandler(enabled = showNowPlaying || subRouteStack.isNotEmpty()) {
         if (showNowPlaying) {
+            dismissedNowPlayingByGesture = false
             showNowPlaying = false
         } else {
             popRoute()
@@ -282,6 +321,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     searchHistory = preferences.searchHistory,
                                     artistAvatarMap = artistAvatarMap,
                                     currentTrackId = playbackState.currentTrack?.id,
+                                    isPlaying = playbackState.isPlaying,
                                     activeDownloads = activeDownloads,
                                     onBack = { popRoute() },
                                     onQueryChange = { viewModel.updateSearchQuery(it) },
@@ -325,6 +365,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     onSelectThemeMode = { viewModel.setThemeMode(it) },
                                     onSelectColorTheme = { viewModel.setColorTheme(it) },
                                     onSelectCoverStyle = { viewModel.setPlayerCoverStyle(it) },
+                                    onSelectMiniPlayerStyle = { viewModel.setMiniPlayerStyle(it) },
                                     onToggleDynamicPlayerBg = { viewModel.setDynamicPlayerBackground(it) },
                                     onSelectReplayGainMode = { viewModel.setReplayGainMode(it) },
                                     onToggleBluetoothLyrics = { viewModel.setBluetoothLyricsEnabled(it) },
@@ -333,8 +374,6 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     onToggleAutoplay = { viewModel.setAutoplayEnabled(it) },
                                     onSelectCrossfadeSec = { viewModel.setCrossfadeDurationSec(it) },
                                     onToggleLyricAlignmentLeft = { viewModel.setLyricAlignmentLeft(it) },
-                                    onToggleShowHomeMoodRadio = { viewModel.setShowHomeMoodRadio(it) },
-                                    onClearMoodTags = { viewModel.clearMoodTags() },
                                     onUpdateMetadataEnrich = { en, cov, lyr, art, lrc, itu, mb, dz, wk, customLrc, lfm ->
                                         viewModel.updateMetadataEnrichConfig(
                                             enabled = en,
@@ -368,6 +407,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                 SubRoute.AlbumDetail -> AlbumDetailScreen(
                                     state = albumDetail,
                                     currentTrackId = playbackState.currentTrack?.id,
+                                    isPlaying = playbackState.isPlaying,
                                     activeDownloads = activeDownloads,
                                     onBack = { popRoute() },
                                     onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
@@ -394,6 +434,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                 SubRoute.PlaylistDetail -> PlaylistDetailScreen(
                                     state = playlistDetail,
                                     currentTrackId = playbackState.currentTrack?.id,
+                                    isPlaying = playbackState.isPlaying,
                                     activeDownloads = activeDownloads,
                                     onBack = { popRoute() },
                                     onPlayTracks = { tracks, idx -> viewModel.playTracks(tracks, idx) },
@@ -413,12 +454,6 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     existingServer = route.server,
                                     onBack = { popRoute() },
                                     onTestConnection = { cfg -> viewModel.testServerConnection(cfg) },
-                                    onExchangeGoogleAuthCode = { cid, csec, code ->
-                                        viewModel.exchangeGoogleDriveAuthCode(cid, csec, code)
-                                    },
-                                    onListGoogleDriveFolders = { cid, csec, rt, parentId ->
-                                        viewModel.listGoogleDriveFolders(cid, csec, rt, parentId)
-                                    },
                                     onSave = { cfg -> viewModel.saveServer(cfg) },
                                     onDelete = route.server?.let { srv ->
                                         { viewModel.deleteServer(srv.id) }
@@ -426,36 +461,32 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                 )
                             }
                         } else {
-                            Crossfade(
-                                targetState = currentTab,
-                                animationSpec = tween(durationMillis = 150),
-                                label = "mainTabCrossfade"
-                            ) { tab ->
-                                when (tab) {
+                            // Horizontal swipeable main pages (首页 / 曲库 / 歌单) with smooth pager physics
+                            HorizontalPager(
+                                state = mainPagerState,
+                                beyondViewportPageCount = 1,
+                                modifier = Modifier.fillMaxSize()
+                            ) { page ->
+                                when (MainTab.entries[page]) {
                                     MainTab.HOME -> HomeScreen(
                                         preferences = preferences,
                                         libraryState = libraryState,
                                         dashboardState = homeDashboardState,
                                         aiInsightState = aiInsightState,
-                                        moodTagBuckets = moodTagBuckets,
-                                        taggedTrackCount = taggedTrackCount,
-                                        isTaggingMoods = isTaggingMoods,
-                                        moodTagProgressText = moodTagProgressText,
-                                        moodTagError = moodTagError,
                                         currentTrackId = playbackState.currentTrack?.id,
-                                        onOpenSearch = { pushRoute(SubRoute.Search) },
+                                        isPlaying = playbackState.isPlaying,
+                                        onOpenSearch = { openSearch() },
                                         onOpenSettings = { pushRoute(SubRoute.Settings) },
                                         onRefresh = { viewModel.refreshLibrary(clearLocalCache = true) },
                                         onToggleOfflineMode = { viewModel.setOfflineModeEnabled(it) },
                                         onNavigateLibraryTab = { libTab ->
                                             viewModel.selectLibraryTab(libTab)
-                                            currentTab = MainTab.LIBRARY
+                                            navigateToMainTab(MainTab.LIBRARY)
                                         },
-                                        onNavigatePlaylistsTab = { currentTab = MainTab.PLAYLISTS },
+                                        onNavigatePlaylistsTab = { navigateToMainTab(MainTab.PLAYLISTS) },
                                         onPlayMix = { viewModel.playMix(it) },
                                         onOpenAiPlaylist = { showAiPlaylistSheet = true },
                                         onGenerateAiInsight = { viewModel.generateAiListeningInsight() },
-                                        onTagMoods = { viewModel.tagLibraryMoodsWithAi() },
                                         onOpenMonthlyReport = { showMonthlyReport = true },
                                         onSaveBucketAsPlaylist = { title, tracks ->
                                             viewModel.saveBucketAsPlaylist(title, tracks)
@@ -480,14 +511,13 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     MainTab.LIBRARY -> LibraryScreen(
                                         preferences = preferences,
                                         libraryState = libraryState,
-                                        moodTagBuckets = moodTagBuckets,
                                         artistAvatarMap = artistAvatarMap,
                                         currentTrackId = playbackState.currentTrack?.id,
                                         isPlaying = playbackState.isPlaying,
                                         activeDownloads = activeDownloads,
                                         writablePlaylistSources = viewModel.getWritablePlaylistSources(),
                                         hasLocalAudioPermission = hasLocalAudioPermission,
-                                        onOpenSearch = { pushRoute(SubRoute.Search) },
+                                        onOpenSearch = { openSearch() },
                                         onEnsureArtistAvatar = { viewModel.ensureArtistAvatarEnriched(it) },
                                         onRequestLocalPermission = { requestPermissions() },
                                         onRefresh = { viewModel.refreshLibrary(clearLocalCache = true) },
@@ -527,7 +557,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                         playlists = libraryState.playlists,
                                         writableSources = viewModel.getWritablePlaylistSources(),
                                         hasDeepSeekConfigured = preferences.hasDeepSeekConfigured,
-                                        onOpenSearch = { pushRoute(SubRoute.Search) },
+                                        onOpenSearch = { openSearch() },
                                         onOpenPlaylist = { playlist ->
                                             viewModel.openPlaylist(playlist)
                                             pushRoute(SubRoute.PlaylistDetail)
@@ -541,31 +571,38 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                             }
                         }
                     }
+
+                    // Floating MiniPlayerBar overlay — scrolling lists glide smoothly underneath
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = playbackState.currentTrack != null && subRouteStack.lastOrNull() !is SubRoute.ServerEditor,
+                        enter = slideInVertically(
+                            animationSpec = tween(220, easing = FastOutSlowInEasing),
+                            initialOffsetY = { it / 2 }
+                        ) + fadeIn(tween(180)),
+                        exit = slideOutVertically(
+                            animationSpec = tween(180, easing = FastOutSlowInEasing),
+                            targetOffsetY = { it / 2 }
+                        ) + fadeOut(tween(140)),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 2.dp)
+                    ) {
+                        MiniPlayerBar(
+                            playbackState = playbackState,
+                            style = preferences.miniPlayerStyle,
+                            onOpenNowPlaying = {
+                                dismissedNowPlayingByGesture = false
+                                showNowPlaying = true
+                            },
+                            onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
+                            onToggleStar = { viewModel.toggleStarred(it) },
+                            onSkipNext = { viewModel.playbackController.skipNext() },
+                            onSkipPrevious = { viewModel.playbackController.skipPrevious() }
+                        )
+                    }
                 }
 
-                // Subtle-corner MiniPlayerBar with follow-finger swipe & spring transitions
-                AnimatedVisibility(
-                    visible = playbackState.currentTrack != null && subRouteStack.lastOrNull() !is SubRoute.ServerEditor,
-                    enter = slideInVertically(
-                        animationSpec = tween(220, easing = FastOutSlowInEasing),
-                        initialOffsetY = { it / 2 }
-                    ) + fadeIn(tween(180)),
-                    exit = slideOutVertically(
-                        animationSpec = tween(180, easing = FastOutSlowInEasing),
-                        targetOffsetY = { it / 2 }
-                    ) + fadeOut(tween(140))
-                ) {
-                    MiniPlayerBar(
-                        playbackState = playbackState,
-                        onOpenNowPlaying = { showNowPlaying = true },
-                        onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
-                        onToggleStar = { viewModel.toggleStarred(it) },
-                        onSkipNext = { viewModel.playbackController.skipNext() },
-                        onSkipPrevious = { viewModel.playbackController.skipPrevious() }
-                    )
-                }
-
-                // Crisp subtle-corner Bottom Navigation Dock (首页 / 曲库 / 歌单)
+                // Crisp subtle-corner Bottom Navigation Dock with real-time sliding pill synced to HorizontalPager
                 AnimatedVisibility(
                     visible = subRouteStack.isEmpty(),
                     enter = fadeIn(tween(160)),
@@ -573,68 +610,90 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                 ) {
                     val dockShape = RoundedCornerShape(8.dp)
                     val tabShape = RoundedCornerShape(6.dp)
-                    Row(
+                    val tabCount = MainTab.entries.size
+                    val pagerPosition = (mainPagerState.currentPage + mainPagerState.currentPageOffsetFraction)
+                        .coerceIn(0f, (tabCount - 1).toFloat())
+
+                    BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(start = 12.dp, end = 12.dp, bottom = 8.dp, top = 2.dp)
                             .clip(dockShape)
                             .background(SaltTheme.colors.subBackground)
                             .border(Dp.Hairline, SaltTheme.colors.stroke, dockShape)
-                            .padding(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            .padding(4.dp)
                     ) {
-                        MainTab.entries.forEach { tab ->
-                            val selected = currentTab == tab
-                            val tabBg by animateColorAsState(
-                                targetValue = if (selected) SaltTheme.colors.highlight else Color.Transparent,
-                                animationSpec = tween(180),
-                                label = "dockTabBg"
-                            )
-                            val tabFg by animateColorAsState(
-                                targetValue = if (selected) SaltTheme.colors.onHighlight else SaltTheme.colors.subText,
-                                animationSpec = tween(180),
-                                label = "dockTabFg"
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(tabShape)
-                                    .background(tabBg)
-                                    .clickable { currentTab = tab }
-                                    .padding(vertical = 10.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = tab.icon,
-                                    contentDescription = tab.label,
-                                    tint = tabFg,
-                                    modifier = Modifier.size(18.dp)
+                        val gap = 4.dp
+                        val tabWidth = (maxWidth - gap * (tabCount - 1)) / tabCount
+                        val stepPx = with(androidx.compose.ui.platform.LocalDensity.current) {
+                            (tabWidth + gap).toPx()
+                        }
+
+                        // Sliding highlight pill synchronized 1:1 with finger drag
+                        Box(
+                            modifier = Modifier
+                                .offset { IntOffset((pagerPosition * stepPx).roundToInt(), 0) }
+                                .width(tabWidth)
+                                .height(38.dp)
+                                .clip(tabShape)
+                                .background(SaltTheme.colors.highlight)
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(gap)
+                        ) {
+                            MainTab.entries.forEachIndexed { idx, tab ->
+                                val selected = mainPagerState.currentPage == idx
+                                val tabFg by animateColorAsState(
+                                    targetValue = if (selected) SaltTheme.colors.onHighlight else SaltTheme.colors.subText,
+                                    animationSpec = tween(160),
+                                    label = "dockTabFg"
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = tab.label,
-                                    color = tabFg,
-                                    fontSize = 13.sp,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp)
+                                        .clip(tabShape)
+                                        .clickable { navigateToMainTab(tab) },
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = tab.icon,
+                                        contentDescription = tab.label,
+                                        tint = tabFg,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = tab.label,
+                                        color = tabFg,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // Full-screen Now Playing overlay with follow-finger swipe-down dismiss
+            // Full-screen Now Playing overlay with smooth gesture-aware exit (no double-animation on swipe-down)
             AnimatedVisibility(
                 visible = showNowPlaying,
                 enter = slideInVertically(
                     animationSpec = tween(260, easing = FastOutSlowInEasing),
                     initialOffsetY = { it }
                 ),
-                exit = slideOutVertically(
-                    animationSpec = tween(220, easing = FastOutSlowInEasing),
-                    targetOffsetY = { it }
-                )
+                exit = if (dismissedNowPlayingByGesture) {
+                    ExitTransition.None
+                } else {
+                    slideOutVertically(
+                        animationSpec = tween(220, easing = FastOutSlowInEasing),
+                        targetOffsetY = { it }
+                    )
+                }
             ) {
                 NowPlayingScreen(
                     playbackState = playbackState,
@@ -646,12 +705,14 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                     onSelectPlaybackSpeed = { viewModel.setPlaybackSpeed(it) },
                     onRematchMetadata = { viewModel.rematchCurrentTrackMetadata() },
                     onOpenArtistByTrack = { track ->
+                        dismissedNowPlayingByGesture = false
                         nowPlayingDismissFraction = 0f
                         showNowPlaying = false
                         viewModel.openArtistForTrack(track)
                         pushRoute(SubRoute.ArtistDetail)
                     },
                     onOpenAlbumByTrack = { track ->
+                        dismissedNowPlayingByGesture = false
                         nowPlayingDismissFraction = 0f
                         showNowPlaying = false
                         viewModel.openAlbumForTrack(track)
@@ -676,7 +737,13 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                     onToggleAutoplay = { viewModel.setAutoplayEnabled(it) },
                     onFeedback = { viewModel.showBanner(it) },
                     onDismissDragFraction = { nowPlayingDismissFraction = it },
+                    onGestureDismiss = {
+                        dismissedNowPlayingByGesture = true
+                        nowPlayingDismissFraction = 0f
+                        showNowPlaying = false
+                    },
                     onDismiss = {
+                        dismissedNowPlayingByGesture = false
                         nowPlayingDismissFraction = 0f
                         showNowPlaying = false
                     },

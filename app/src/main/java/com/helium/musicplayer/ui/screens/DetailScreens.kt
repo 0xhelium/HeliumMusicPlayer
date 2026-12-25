@@ -58,6 +58,7 @@ import com.moriafly.salt.ui.UnstableSaltUiApi
 fun AlbumDetailScreen(
     state: AlbumDetailUiState,
     currentTrackId: String?,
+    isPlaying: Boolean = false,
     activeDownloads: Map<String, Float>,
     onBack: () -> Unit,
     onPlayTracks: (List<Track>, Int) -> Unit,
@@ -91,7 +92,7 @@ fun AlbumDetailScreen(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 24.dp)
+            contentPadding = PaddingValues(bottom = 96.dp)
         ) {
             if (album != null) {
                 item {
@@ -193,6 +194,7 @@ fun AlbumDetailScreen(
                     TrackRow(
                         track = track,
                         isCurrent = track.id == currentTrackId,
+                        isPlaying = isPlaying,
                         downloadProgress = activeDownloads[track.id],
                         onClick = { onPlayTracks(state.tracks, index) },
                         onToggleStar = { onToggleStar(track) },
@@ -242,7 +244,7 @@ fun ArtistDetailScreen(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(vertical = 8.dp)
+            contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp)
         ) {
             val artist = state.artist
             if (artist != null) {
@@ -363,6 +365,7 @@ fun ArtistDetailScreen(
 fun PlaylistDetailScreen(
     state: PlaylistDetailUiState,
     currentTrackId: String?,
+    isPlaying: Boolean = false,
     activeDownloads: Map<String, Float>,
     onBack: () -> Unit,
     onPlayTracks: (List<Track>, Int) -> Unit,
@@ -402,7 +405,7 @@ fun PlaylistDetailScreen(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 24.dp)
+            contentPadding = PaddingValues(bottom = 96.dp)
         ) {
             if (playlist != null) {
                 item {
@@ -474,6 +477,7 @@ fun PlaylistDetailScreen(
                     TrackRow(
                         track = track,
                         isCurrent = track.id == currentTrackId,
+                        isPlaying = isPlaying,
                         downloadProgress = activeDownloads[track.id],
                         onClick = { onPlayTracks(state.tracks, index) },
                         onToggleStar = { onToggleStar(track) },

@@ -90,6 +90,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -111,6 +112,7 @@ import com.helium.musicplayer.core.model.PlayerCoverStyle
 import com.helium.musicplayer.core.model.RepeatMode
 import com.helium.musicplayer.core.model.SourceType
 import com.helium.musicplayer.core.model.Track
+import com.helium.musicplayer.ui.components.AnimatedPlayingIndicator
 import com.helium.musicplayer.ui.components.AudioSpecsDialog
 import com.helium.musicplayer.ui.components.CoverArt
 import com.helium.musicplayer.ui.components.CoverStylePickerSheet
@@ -154,6 +156,7 @@ fun NowPlayingScreen(
     onToggleAutoplay: (Boolean) -> Unit = {},
     onFeedback: (String) -> Unit = {},
     onDismissDragFraction: (Float) -> Unit = {},
+    onGestureDismiss: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
@@ -179,8 +182,12 @@ fun NowPlayingScreen(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val configuration = LocalConfiguration.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
         configuration.screenWidthDp > configuration.screenHeightDp + 100
+    var containerHeightPx by remember(configuration.screenHeightDp) {
+        mutableFloatStateOf(with(density) { configuration.screenHeightDp.dp.toPx() }.coerceAtLeast(1200f))
+    }
 
     val track = playbackState.currentTrack
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
@@ -217,6 +224,7 @@ fun NowPlayingScreen(
 
     // Interactive follow-finger swipe-down dismiss state
     val dismissOffsetY = remember { Animatable(0f) }
+    var isDismissingByGesture by remember { mutableStateOf(false) }
     val playBtnScale = remember { Animatable(1f) }
     val heartBtnScale = remember { Animatable(1f) }
 
@@ -321,17 +329,35 @@ fun NowPlayingScreen(
     )
 
     fun finishDismissDrag() {
+        if (isDismissingByGesture) return
         val currentY = dismissOffsetY.value
-        if (currentY > 180f) {
+        val fullHeight = containerHeightPx.coerceAtLeast(1000f)
+        val dismissThreshold = (fullHeight * 0.15f).coerceIn(150f, 300f)
+        if (currentY > dismissThreshold) {
+            isDismissingByGesture = true
             coroutineScope.launch {
-                dismissOffsetY.animateTo(900f, tween(180))
-                onDismissDragFraction(0f)
-                onDismiss()
-                dismissOffsetY.snapTo(0f)
+                val remainingFraction = ((fullHeight - currentY) / fullHeight).coerceIn(0f, 1f)
+                val durationMs = (remainingFraction * 220f).toInt().coerceIn(75, 220)
+                dismissOffsetY.animateTo(
+                    targetValue = fullHeight,
+                    animationSpec = tween(
+                        durationMillis = durationMs,
+                        easing = androidx.compose.animation.core.FastOutSlowInEasing
+                    )
+                ) {
+                    onDismissDragFraction((value / fullHeight).coerceIn(0f, 1f))
+                }
+                // Keep dismissOffsetY off-screen while AnimatedVisibility exits immediately with ExitTransition.None
+                (onGestureDismiss ?: onDismiss).invoke()
             }
         } else {
             coroutineScope.launch {
-                dismissOffsetY.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium))
+                dismissOffsetY.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium)
+                ) {
+                    onDismissDragFraction((value / fullHeight).coerceIn(0f, 1f))
+                }
                 onDismissDragFraction(0f)
             }
         }
@@ -345,6 +371,11 @@ fun NowPlayingScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .then(
+                Modifier.onSizeChanged { size ->
+                    if (size.height > 0) containerHeightPx = size.height.toFloat()
+                }
+            )
             .graphicsLayer {
                 translationY = dismissOffsetY.value
             }
@@ -1282,6 +1313,13 @@ fun NowPlayingScreen(
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            if (isCur) {
+                                AnimatedPlayingIndicator(
+                                    isPlaying = playbackState.isPlaying,
+                                    tint = SaltTheme.colors.highlight,
+                                    modifier = Modifier.padding(end = 10.dp)
+                                )
+                            }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = qTrack.title,
