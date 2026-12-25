@@ -25,6 +25,7 @@ import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
@@ -41,6 +42,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.lang.ref.WeakReference
 
 @OptIn(UnstableApi::class)
@@ -104,7 +106,7 @@ class HeliumPlaybackService : MediaLibraryService() {
         super.onCreate()
         val app = application as HeliumApplication
         val okHttpFactory = OkHttpDataSource.Factory(app.container.httpClient)
-            .setUserAgent("HeliumMusicPlayer/0.8.1")
+            .setUserAgent("HeliumMusicPlayer/0.8.2")
         val upstreamFactory = DefaultDataSource.Factory(this, okHttpFactory)
         val cacheDataSourceFactory = CacheDataSource.Factory()
             .setCache(app.container.audioCacheManager.getOrCreateCache())
@@ -148,6 +150,15 @@ class HeliumPlaybackService : MediaLibraryService() {
                 session: MediaSession,
                 controller: MediaSession.ControllerInfo
             ): MediaSession.ConnectionResult {
+                val isTrustedController = controller.isTrusted ||
+                    controller.packageName == packageName ||
+                    controller.packageName == VivoOriginOsCard.PACKAGE ||
+                    session.isMediaNotificationController(controller) ||
+                    session.isAutomotiveController(controller) ||
+                    session.isAutoCompanionController(controller)
+                if (!isTrustedController) {
+                    return MediaSession.ConnectionResult.reject()
+                }
                 // Media3 1.11+ super.onConnect() returns a CALLBACK_NOT_IMPLEMENTED sentinel with
                 // Player.Commands.EMPTY! Always build from DEFAULT_* commands so playback works.
                 val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
@@ -195,11 +206,17 @@ class HeliumPlaybackService : MediaLibraryService() {
                 val current = app.container.playbackController.state.value.currentTrack
                 if (current != null && rating is HeartRating) {
                     val starred = rating.isHeart
-                    serviceScope.launch {
-                        app.container.libraryRepository.setStarred(current, starred)
-                        app.container.playbackController.updateTrackStarred(current.id, starred)
+                    return serviceScope.future {
+                        val res = app.container.libraryRepository.setStarred(current, starred)
+                        if (res.isSuccess) {
+                            withContext(Dispatchers.Main.immediate) {
+                                app.container.playbackController.updateTrackStarred(current.id, starred)
+                            }
+                            SessionResult(SessionResult.RESULT_SUCCESS)
+                        } else {
+                            SessionResult(SessionError.ERROR_UNKNOWN)
+                        }
                     }
-                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
                 return super.onSetRating(session, controller, rating)
             }
@@ -213,11 +230,17 @@ class HeliumPlaybackService : MediaLibraryService() {
                 val current = app.container.playbackController.state.value.currentTrack
                 if (current != null && (current.id == mediaId || mediaId.isBlank()) && rating is HeartRating) {
                     val starred = rating.isHeart
-                    serviceScope.launch {
-                        app.container.libraryRepository.setStarred(current, starred)
-                        app.container.playbackController.updateTrackStarred(current.id, starred)
+                    return serviceScope.future {
+                        val res = app.container.libraryRepository.setStarred(current, starred)
+                        if (res.isSuccess) {
+                            withContext(Dispatchers.Main.immediate) {
+                                app.container.playbackController.updateTrackStarred(current.id, starred)
+                            }
+                            SessionResult(SessionResult.RESULT_SUCCESS)
+                        } else {
+                            SessionResult(SessionError.ERROR_UNKNOWN)
+                        }
                     }
-                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
                 return super.onSetRating(session, controller, mediaId, rating)
             }
@@ -397,12 +420,18 @@ class HeliumPlaybackService : MediaLibraryService() {
         val queue = app.container.playbackController.state.value.queue
         val queueIdx = queue.indexOfFirst { it.id == mediaId }
         if (queueIdx >= 0) {
+            withContext(Dispatchers.Main.immediate) {
+                app.container.playbackController.syncExternalQueue(queue, queueIdx)
+            }
             val items = queue.map { it.toBrowsableMediaItem(shuffleEnabled, repeatMode) }
             return MediaSession.MediaItemsWithStartPosition(items, queueIdx, 0L)
         }
         val allTracks = loadAllCachedTracks(app)
         val idx = allTracks.indexOfFirst { it.id == mediaId }
         if (idx >= 0) {
+            withContext(Dispatchers.Main.immediate) {
+                app.container.playbackController.syncExternalQueue(allTracks, idx)
+            }
             val items = allTracks.map { it.toBrowsableMediaItem(shuffleEnabled, repeatMode) }
             return MediaSession.MediaItemsWithStartPosition(items, idx, 0L)
         }

@@ -95,22 +95,32 @@ class NavidromeMusicSource(
         }
 
     override suspend fun getTracks(limit: Int, offset: Int): Result<List<Track>> = runCatching {
-        val searchSongs = runCatching {
-            api.search3(
+        if (offset > 0) {
+            val songs = api.search3(
                 query = "",
                 artistCount = 0,
                 albumCount = 0,
                 songCount = limit,
                 songOffset = offset
             ).song
-        }.getOrDefault(emptyList())
-
-        val songs = if (searchSongs.isNotEmpty() || offset > 0) {
-            searchSongs
+            songs.map { it.toTrack() }
         } else {
-            api.getRandomSongs(size = limit.coerceAtMost(500))
+            val searchRes = runCatching {
+                api.search3(
+                    query = "",
+                    artistCount = 0,
+                    albumCount = 0,
+                    songCount = limit,
+                    songOffset = 0
+                ).song
+            }
+            val songs = searchRes.getOrNull()?.takeIf { it.isNotEmpty() }
+                ?: runCatching { api.getRandomSongs(size = limit.coerceAtMost(500)) }
+                    .getOrElse { fallbackErr ->
+                        throw searchRes.exceptionOrNull() ?: fallbackErr
+                    }
+            songs.map { it.toTrack() }
         }
-        songs.map { it.toTrack() }
     }
 
     override suspend fun getAlbums(

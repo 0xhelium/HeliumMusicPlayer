@@ -64,6 +64,8 @@ data class LibraryUiState(
     val hasMoreAlbums: Boolean = false,
     val tracksOffset: Int = 0,
     val albumsOffset: Int = 0,
+    val trackOffsetsBySource: Map<String, Int> = emptyMap(),
+    val albumOffsetsBySource: Map<String, Int> = emptyMap(),
     val errors: List<String> = emptyList()
 ) {
     val displayTrackCount: Int get() = maxOf(totalTrackCount, tracks.size)
@@ -266,6 +268,10 @@ class HeliumViewModel(
     private var libraryJob: Job? = null
     private var loadMoreTracksJob: Job? = null
     private var loadMoreAlbumsJob: Job? = null
+    private var albumDetailJob: Job? = null
+    private var artistDetailJob: Job? = null
+    private var artistEnrichJob: Job? = null
+    private var playlistDetailJob: Job? = null
     private var libraryLoadGeneration: Long = 0L
     private var lastLoadedSourceFilter: String? = null
     private var searchJob: Job? = null
@@ -276,6 +282,14 @@ class HeliumViewModel(
         playbackController.connect()
         refreshCacheSize()
         checkForUpdates(manual = false)
+        viewModelScope.launch {
+            configStore.preferencesFlow
+                .distinctUntilChangedBy { it.streamCacheLimitMb }
+                .collectLatest { prefs ->
+                    audioCacheManager.updateCacheLimitMb(prefs.streamCacheLimitMb)
+                    refreshCacheSize()
+                }
+        }
         viewModelScope.launch {
             configStore.preferencesFlow
                 .distinctUntilChangedBy {
@@ -483,6 +497,11 @@ class HeliumViewModel(
             val loadedAlbums = snapshot.albums.ifEmpty { cached?.albums.orEmpty() }
             val loadedArtists = snapshot.artists.ifEmpty { cached?.artists.orEmpty() }
             val loadedPlaylists = snapshot.playlists.ifEmpty { cached?.playlists.orEmpty() }
+            val loadedStarred = if (snapshot.starredTracks.isEmpty() && snapshot.errors.isNotEmpty()) {
+                cached?.starredTracks.orEmpty()
+            } else {
+                snapshot.starredTracks
+            }
             playbackController.updateCatalogSnapshot(loadedTracks)
             _libraryState.update {
                 it.copy(
@@ -490,7 +509,7 @@ class HeliumViewModel(
                     albums = loadedAlbums,
                     artists = loadedArtists,
                     playlists = loadedPlaylists,
-                    starredTracks = snapshot.starredTracks,
+                    starredTracks = loadedStarred,
                     totalTrackCount = maxOf(snapshot.totalTrackCount, loadedTracks.size),
                     totalAlbumCount = maxOf(snapshot.totalAlbumCount, loadedAlbums.size),
                     totalArtistCount = maxOf(snapshot.totalArtistCount, loadedArtists.size),
@@ -502,6 +521,8 @@ class HeliumViewModel(
                     hasMoreAlbums = snapshot.hasMoreAlbums,
                     tracksOffset = LibraryRepository.TRACK_PAGE_SIZE,
                     albumsOffset = LibraryRepository.ALBUM_PAGE_SIZE,
+                    trackOffsetsBySource = snapshot.trackOffsetsBySource,
+                    albumOffsetsBySource = snapshot.albumOffsetsBySource,
                     errors = snapshot.errors
                 )
             }
@@ -509,32 +530,49 @@ class HeliumViewModel(
             // 3. Quietly fetch remaining pages in background (up to 5000 tracks) so Home mixes & rediscovery cover full library
             if (snapshot.hasMoreTracks && loadedTracks.isNotEmpty()) {
                 var offset = LibraryRepository.TRACK_PAGE_SIZE
+                var offsetsBySource = snapshot.trackOffsetsBySource
                 val maxAutoSync = 5000
-                while (offset < maxAutoSync) {
+                while (offset < maxAutoSync && offsetsBySource.isNotEmpty()) {
                     if (generation != libraryLoadGeneration) return@launch
-                    val (nextBatch, more) = libraryRepository.loadMoreTracks(
+                    val pageResult = libraryRepository.loadMoreTracks(
                         servers = prefs.servers,
                         localEnabled = prefs.localEnabled,
                         sourceFilter = prefs.selectedSourceFilter,
-                        offset = offset
+                        offset = offset,
+                        offsetsBySource = offsetsBySource
                     )
                     if (generation != libraryLoadGeneration) return@launch
-                    if (nextBatch.isEmpty()) {
-                        _libraryState.update { it.copy(hasMoreTracks = false) }
+                    offsetsBySource = pageResult.nextOffsetsBySource
+                    if (pageResult.items.isEmpty()) {
+                        // Only mark exhausted when there were NO errors; on transient failure preserve hasMoreTracks & offsets for retry
+                        if (pageResult.errors.isEmpty()) {
+                            _libraryState.update {
+                                it.copy(hasMoreTracks = false, trackOffsetsBySource = emptyMap())
+                            }
+                        } else {
+                            _libraryState.update {
+                                it.copy(
+                                    hasMoreTracks = pageResult.hasMore,
+                                    trackOffsetsBySource = offsetsBySource
+                                )
+                            }
+                        }
                         break
                     }
                     offset += LibraryRepository.TRACK_PAGE_SIZE
                     _libraryState.update { state ->
-                        val merged = (state.tracks + nextBatch).distinctBy { it.id }
+                        val merged = (state.tracks + pageResult.items).distinctBy { it.id }
                         playbackController.updateCatalogSnapshot(merged)
                         state.copy(
                             tracks = merged,
                             totalTrackCount = maxOf(state.totalTrackCount, merged.size),
-                            hasMoreTracks = more,
-                            tracksOffset = offset
+                            hasMoreTracks = pageResult.hasMore,
+                            tracksOffset = offset,
+                            trackOffsetsBySource = offsetsBySource
                         )
                     }
-                    if (!more) break
+                    if (!pageResult.hasMore) break
+                    if (pageResult.errors.isNotEmpty()) break
                 }
             }
         }
@@ -548,22 +586,29 @@ class HeliumViewModel(
         loadMoreTracksJob = viewModelScope.launch {
             _libraryState.update { it.copy(isLoadingMoreTracks = true) }
             val prefs = preferences.value
-            val (nextBatch, hasMore) = libraryRepository.loadMoreTracks(
+            val pageResult = libraryRepository.loadMoreTracks(
                 servers = prefs.servers,
                 localEnabled = prefs.localEnabled,
                 sourceFilter = prefs.selectedSourceFilter,
-                offset = cur.tracksOffset
+                offset = cur.tracksOffset,
+                offsetsBySource = cur.trackOffsetsBySource
             )
             if (generation != libraryLoadGeneration) return@launch
+            if (pageResult.items.isEmpty() && pageResult.errors.isNotEmpty()) {
+                showBanner("加载更多失败，可稍后重试：${pageResult.errors.first()}")
+            }
             _libraryState.update { state ->
-                val merged = (state.tracks + nextBatch).distinctBy { it.id }
+                val merged = (state.tracks + pageResult.items).distinctBy { it.id }
                 playbackController.updateCatalogSnapshot(merged)
                 state.copy(
                     tracks = merged,
                     totalTrackCount = maxOf(state.totalTrackCount, merged.size),
                     isLoadingMoreTracks = false,
-                    hasMoreTracks = hasMore && nextBatch.isNotEmpty(),
-                    tracksOffset = state.tracksOffset + LibraryRepository.TRACK_PAGE_SIZE
+                    hasMoreTracks = pageResult.hasMore,
+                    tracksOffset = if (pageResult.items.isNotEmpty()) {
+                        state.tracksOffset + LibraryRepository.TRACK_PAGE_SIZE
+                    } else state.tracksOffset,
+                    trackOffsetsBySource = pageResult.nextOffsetsBySource
                 )
             }
         }
@@ -577,30 +622,38 @@ class HeliumViewModel(
         loadMoreAlbumsJob = viewModelScope.launch {
             _libraryState.update { it.copy(isLoadingMoreAlbums = true) }
             val prefs = preferences.value
-            val (nextBatch, hasMore) = libraryRepository.loadMoreAlbums(
+            val pageResult = libraryRepository.loadMoreAlbums(
                 servers = prefs.servers,
                 localEnabled = prefs.localEnabled,
                 sourceFilter = prefs.selectedSourceFilter,
                 albumListType = cur.albumListType,
-                offset = cur.albumsOffset
+                offset = cur.albumsOffset,
+                offsetsBySource = cur.albumOffsetsBySource
             )
             if (generation != libraryLoadGeneration) return@launch
+            if (pageResult.items.isEmpty() && pageResult.errors.isNotEmpty()) {
+                showBanner("加载更多专辑失败，可稍后重试：${pageResult.errors.first()}")
+            }
             _libraryState.update { state ->
-                val merged = (state.albums + nextBatch).distinctBy { it.id }
+                val merged = (state.albums + pageResult.items).distinctBy { it.id }
                 state.copy(
                     albums = merged,
                     totalAlbumCount = maxOf(state.totalAlbumCount, merged.size),
                     isLoadingMoreAlbums = false,
-                    hasMoreAlbums = hasMore && nextBatch.isNotEmpty(),
-                    albumsOffset = state.albumsOffset + LibraryRepository.ALBUM_PAGE_SIZE
+                    hasMoreAlbums = pageResult.hasMore,
+                    albumsOffset = if (pageResult.items.isNotEmpty()) {
+                        state.albumsOffset + LibraryRepository.ALBUM_PAGE_SIZE
+                    } else state.albumsOffset,
+                    albumOffsetsBySource = pageResult.nextOffsetsBySource
                 )
             }
         }
     }
 
     fun openAlbum(album: Album) {
+        albumDetailJob?.cancel()
         _albumDetail.value = AlbumDetailUiState(album = album, isLoading = true)
-        viewModelScope.launch {
+        albumDetailJob = viewModelScope.launch {
             val res = libraryRepository.getAlbumTracks(album)
             val loaded = res.getOrDefault(emptyList()).ifEmpty {
                 _libraryState.value.tracks.filter {
@@ -608,8 +661,9 @@ class HeliumViewModel(
                         (it.sourceId == album.sourceId || album.remoteId == album.title)
                 }
             }
-            _albumDetail.update {
-                it.copy(
+            _albumDetail.update { state ->
+                if (state.album?.id != album.id) state
+                else state.copy(
                     tracks = loaded,
                     isLoading = false,
                     error = if (loaded.isEmpty()) res.exceptionOrNull()?.message else null
@@ -618,7 +672,7 @@ class HeliumViewModel(
         }
     }
 
-    fun openAlbumForTrack(track: Track) {
+    fun openAlbumForTrack(track: Track): Album {
         val albums = _libraryState.value.albums
         val matched = albums.firstOrNull {
             it.sourceId == track.sourceId && !track.albumId.isNullOrBlank() &&
@@ -642,30 +696,34 @@ class HeliumViewModel(
             coverArtKey = track.coverArtKey
         )
         openAlbum(target)
+        return target
     }
 
     fun openArtist(artist: Artist) {
+        artistDetailJob?.cancel()
+        artistEnrichJob?.cancel()
         _artistDetail.value = ArtistDetailUiState(
             artist = artist,
             isLoading = true,
             isLoadingEnrichment = preferences.value.metadataEnrichEnabled && preferences.value.enrichArtistInfoEnabled
         )
-        viewModelScope.launch {
+        artistDetailJob = viewModelScope.launch {
             val res = libraryRepository.getArtistAlbums(artist)
             val loaded = res.getOrDefault(emptyList()).ifEmpty {
                 _libraryState.value.albums.filter {
                     it.artist.equals(artist.name, ignoreCase = true)
                 }
             }
-            _artistDetail.update {
-                it.copy(
+            _artistDetail.update { state ->
+                if (state.artist?.id != artist.id) state
+                else state.copy(
                     albums = loaded,
                     isLoading = false,
                     error = if (loaded.isEmpty()) res.exceptionOrNull()?.message else null
                 )
             }
         }
-        viewModelScope.launch {
+        artistEnrichJob = viewModelScope.launch {
             val info = metadataEnrichmentService.fetchArtistInfo(artist.name, preferences.value, forceRefresh = false)
             _artistDetail.update { state ->
                 if (state.artist?.id == artist.id) {
@@ -675,7 +733,7 @@ class HeliumViewModel(
         }
     }
 
-    fun openArtistForTrack(track: Track) {
+    fun openArtistForTrack(track: Track): Artist {
         val artists = _libraryState.value.artists
         val matched = artists.firstOrNull {
             it.sourceId == track.sourceId && !track.artistId.isNullOrBlank() &&
@@ -696,6 +754,7 @@ class HeliumViewModel(
             coverArtKey = track.coverArtKey
         )
         openArtist(target)
+        return target
     }
 
     fun ensureArtistAvatarEnriched(artist: Artist) {
@@ -730,16 +789,18 @@ class HeliumViewModel(
     }
 
     fun openPlaylist(playlist: Playlist) {
+        playlistDetailJob?.cancel()
         val writable = libraryRepository.getSourceById(playlist.sourceId)?.supportsPlaylistWrite == true
         _playlistDetail.value = PlaylistDetailUiState(
             playlist = playlist,
             isLoading = true,
             canEdit = writable
         )
-        viewModelScope.launch {
+        playlistDetailJob = viewModelScope.launch {
             val res = libraryRepository.getPlaylistTracks(playlist)
-            _playlistDetail.update {
-                it.copy(
+            _playlistDetail.update { state ->
+                if (state.playlist?.id != playlist.id) state
+                else state.copy(
                     tracks = res.getOrDefault(emptyList()),
                     isLoading = false,
                     error = res.exceptionOrNull()?.message
@@ -858,6 +919,14 @@ class HeliumViewModel(
     fun clearAllOfflineDownloads() {
         viewModelScope.launch {
             offlineDownloadManager.clearAllDownloads()
+            playbackController.clearAllOfflinePaths()
+            _searchState.update { state ->
+                state.copy(
+                    result = state.result.copy(
+                        tracks = state.result.tracks.map { it.copy(offlineFilePath = null) }
+                    )
+                )
+            }
             refreshLibrary(clearLocalCache = false)
             showBanner("已清空全部离线下载")
         }
@@ -899,6 +968,13 @@ class HeliumViewModel(
         }
         _playlistDetail.update { state ->
             state.copy(tracks = state.tracks.map { if (it.id == trackId) it.copy(offlineFilePath = offlinePath) else it })
+        }
+        _searchState.update { state ->
+            state.copy(
+                result = state.result.copy(
+                    tracks = state.result.tracks.map { if (it.id == trackId) it.copy(offlineFilePath = offlinePath) else it }
+                )
+            )
         }
     }
 
@@ -1006,6 +1082,13 @@ class HeliumViewModel(
                 _playlistDetail.update { state ->
                     state.copy(tracks = state.tracks.map { if (it.id == track.id) it.copy(isStarred = nextStarred) else it })
                 }
+                _searchState.update { state ->
+                    state.copy(
+                        result = state.result.copy(
+                            tracks = state.result.tracks.map { if (it.id == track.id) it.copy(isStarred = nextStarred) else it }
+                        )
+                    )
+                }
             }
         }
     }
@@ -1051,7 +1134,11 @@ class HeliumViewModel(
     }
 
     fun setStreamCacheLimitMb(limitMb: Int) {
-        viewModelScope.launch { configStore.setStreamCacheLimitMb(limitMb) }
+        viewModelScope.launch {
+            configStore.setStreamCacheLimitMb(limitMb)
+            audioCacheManager.updateCacheLimitMb(limitMb)
+            refreshCacheSize()
+        }
     }
 
     fun checkForUpdates(manual: Boolean) {
@@ -1441,6 +1528,13 @@ class HeliumViewModel(
         }
         _playlistDetail.update { state ->
             state.copy(tracks = state.tracks.map { if (it.id == trackId) it.copy(coverArtUrl = coverUrl) else it })
+        }
+        _searchState.update { state ->
+            state.copy(
+                result = state.result.copy(
+                    tracks = state.result.tracks.map { if (it.id == trackId) it.copy(coverArtUrl = coverUrl) else it }
+                )
+            )
         }
         showBanner("已替换封面（$sourceName）")
     }

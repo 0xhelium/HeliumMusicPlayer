@@ -251,7 +251,10 @@ interface LibraryCacheDao {
 
     // Listening history for stats, streaks, and smart rediscovery
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertPlayHistory(entry: PlayHistoryEntity)
+    suspend fun insertPlayHistory(entry: PlayHistoryEntity): Long
+
+    @Query("UPDATE play_history SET listenedMs = :listenedMs WHERE id = :id")
+    suspend fun updatePlayHistoryListenedMs(id: Long, listenedMs: Long)
 
     @Query("SELECT * FROM play_history ORDER BY playedAtMs DESC LIMIT :limit")
     fun observeRecentPlayHistory(limit: Int = 2000): Flow<List<PlayHistoryEntity>>
@@ -442,7 +445,6 @@ abstract class HeliumDatabase : RoomDatabase() {
                 "helium_music.db"
             )
                 .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
-                .fallbackToDestructiveMigration(dropAllTables = true)
                 .build()
         }
     }

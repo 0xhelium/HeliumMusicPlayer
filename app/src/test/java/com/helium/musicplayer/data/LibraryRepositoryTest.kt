@@ -97,4 +97,65 @@ class LibraryRepositoryTest {
         val searchAll = repo.search("Song", listOf(server), true, AppPreferences.SOURCE_FILTER_ALL)
         assertEquals(2, searchAll.tracks.size)
     }
+
+    @Test
+    fun `loadMoreTracks preserves failed source offset and hasMore instead of truncating`() = runTest {
+        val fullPage = (1..LibraryRepository.TRACK_PAGE_SIZE).map { idx ->
+            Track(
+                id = "ok:$idx",
+                sourceId = "ok",
+                sourceType = SourceType.NAVIDROME,
+                sourceName = "OK Server",
+                remoteId = "$idx",
+                title = "Song $idx",
+                artist = "Artist",
+                album = "Album",
+                streamUrl = "https://ok/stream/$idx"
+            )
+        }
+        val failingSource = object : MusicSource {
+            override val sourceId = "fail"
+            override val sourceType = SourceType.NAVIDROME
+            override val displayName = "Fail Server"
+            override suspend fun testConnection() = Result.success("ok")
+            override suspend fun getTracks(limit: Int, offset: Int) = Result.failure<List<Track>>(RuntimeException("network drop"))
+            override suspend fun getAlbums(type: AlbumListType, size: Int, offset: Int) = Result.success(emptyList<Album>())
+            override suspend fun getAlbumTracks(album: Album) = Result.success(emptyList<Track>())
+            override suspend fun getArtists() = Result.success(emptyList<Artist>())
+            override suspend fun getArtistAlbums(artist: Artist) = Result.success(emptyList<Album>())
+            override suspend fun getPlaylists() = Result.success(emptyList<Playlist>())
+            override suspend fun getPlaylistTracks(playlist: Playlist) = Result.success(emptyList<Track>())
+            override suspend fun getStarredTracks() = Result.success(emptyList<Track>())
+            override suspend fun search(query: String) = Result.success(SearchResult())
+            override suspend fun getLyrics(track: Track) = Result.success(null)
+            override suspend fun setStarred(track: Track, starred: Boolean) = Result.success(Unit)
+        }
+
+        val repo = LibraryRepository(
+            localSource = FakeMusicSource("local", SourceType.LOCAL, "本地音乐", emptyList()),
+            httpClient = OkHttpClient(),
+            remoteSourceFactory = { cfg ->
+                if (cfg.id == "fail") failingSource
+                else FakeMusicSource(cfg.id, SourceType.NAVIDROME, cfg.name, fullPage)
+            }
+        )
+        val servers = listOf(
+            ServerConfig(id = "ok", name = "OK", baseUrl = "https://ok", username = "u", password = "p"),
+            ServerConfig(id = "fail", name = "Fail", baseUrl = "https://fail", username = "u", password = "p")
+        )
+
+        val page = repo.loadMoreTracks(
+            servers = servers,
+            localEnabled = false,
+            sourceFilter = AppPreferences.SOURCE_FILTER_ALL,
+            offset = 500,
+            offsetsBySource = mapOf("ok" to 500, "fail" to 500)
+        )
+        assertEquals(LibraryRepository.TRACK_PAGE_SIZE, page.items.size)
+        assertEquals(true, page.hasMore)
+        assertEquals(1, page.errors.size)
+        // OK server advanced to 1000; failing server stays at 500 so its page is never skipped
+        assertEquals(1000, page.nextOffsetsBySource["ok"])
+        assertEquals(500, page.nextOffsetsBySource["fail"])
+    }
 }

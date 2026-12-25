@@ -15,6 +15,8 @@ import com.helium.musicplayer.source.MusicSource
 import com.helium.musicplayer.source.local.LrcParser
 import com.helium.musicplayer.source.navidrome.SubsonicAuth
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -113,6 +115,10 @@ class JellyfinMusicSource(
         coerceInputValues = true
     }
 
+    private class HttpStatusException(val code: Int, message: String) : IOException(message)
+
+    private val authMutex = Mutex()
+
     @Volatile
     private var accessToken: String? = null
 
@@ -126,48 +132,74 @@ class JellyfinMusicSource(
     override val sourceType: SourceType = SourceType.JELLYFIN
     override val displayName: String = config.name.ifBlank { "Jellyfin" }
 
-    private suspend fun ensureSession(): Pair<String, String> {
+    private suspend fun ensureSession(forceRefresh: Boolean = false): Pair<String, String> {
         val base = SubsonicAuth.normalizeBaseUrl(
             networkMonitor?.resolvePreferredBaseUrl(config) ?: config.baseUrl
         )
         resolvedBaseUrl = base
-        val tok = accessToken
-        val uid = userId
-        if (!tok.isNullOrBlank() && !uid.isNullOrBlank()) {
-            return tok to uid
+        if (!forceRefresh) {
+            val tok = accessToken
+            val uid = userId
+            if (!tok.isNullOrBlank() && !uid.isNullOrBlank()) {
+                return tok to uid
+            }
         }
-        val payload = json.encodeToString(
-            JellyfinAuthRequest(username = config.username, password = config.password)
-        )
-        val req = Request.Builder()
-            .url("$base/Users/AuthenticateByName")
-            .header("Authorization", AUTH_CLIENT_HEADER)
-            .header("Accept", "application/json")
-            .post(payload.toRequestBody(JSON_MEDIA))
-            .build()
-        val body = httpClient.newCall(req).awaitBody()
-        val parsed = json.decodeFromString(JellyfinAuthResponse.serializer(), body)
-        val newToken = parsed.accessToken.takeIf { it.isNotBlank() }
-            ?: throw IOException("Jellyfin 认证未返回 AccessToken")
-        val newUserId = parsed.user?.id?.takeIf { it.isNotBlank() }
-            ?: throw IOException("Jellyfin 认证未返回用户 ID")
-        accessToken = newToken
-        userId = newUserId
-        return newToken to newUserId
+        return authMutex.withLock {
+            if (!forceRefresh) {
+                val tok = accessToken
+                val uid = userId
+                if (!tok.isNullOrBlank() && !uid.isNullOrBlank()) {
+                    return@withLock tok to uid
+                }
+            }
+            accessToken = null
+            userId = null
+            val payload = json.encodeToString(
+                JellyfinAuthRequest(username = config.username, password = config.password)
+            )
+            val req = Request.Builder()
+                .url("$base/Users/AuthenticateByName")
+                .header("Authorization", AUTH_CLIENT_HEADER)
+                .header("Accept", "application/json")
+                .post(payload.toRequestBody(JSON_MEDIA))
+                .build()
+            val body = httpClient.newCall(req).awaitBody()
+            val parsed = json.decodeFromString(JellyfinAuthResponse.serializer(), body)
+            val newToken = parsed.accessToken.takeIf { it.isNotBlank() }
+                ?: throw IOException("Jellyfin 认证未返回 AccessToken")
+            val newUserId = parsed.user?.id?.takeIf { it.isNotBlank() }
+                ?: throw IOException("Jellyfin 认证未返回用户 ID")
+            accessToken = newToken
+            userId = newUserId
+            newToken to newUserId
+        }
     }
 
     private suspend fun authorizedGet(path: String, params: Map<String, String> = emptyMap()): String {
+        suspend fun execute(token: String): String {
+            val urlBuilder = "$resolvedBaseUrl/$path".toHttpUrlOrNull()?.newBuilder()
+                ?: throw IllegalArgumentException("无效的 Jellyfin 地址: $resolvedBaseUrl")
+            params.forEach { (k, v) -> urlBuilder.addQueryParameter(k, v) }
+            val req = Request.Builder()
+                .url(urlBuilder.build())
+                .header("Authorization", """$AUTH_CLIENT_HEADER, Token="$token"""")
+                .header("Accept", "application/json")
+                .get()
+                .build()
+            return httpClient.newCall(req).awaitBody()
+        }
+
         val (token, _) = ensureSession()
-        val urlBuilder = "$resolvedBaseUrl/$path".toHttpUrlOrNull()?.newBuilder()
-            ?: throw IllegalArgumentException("无效的 Jellyfin 地址: $resolvedBaseUrl")
-        params.forEach { (k, v) -> urlBuilder.addQueryParameter(k, v) }
-        val req = Request.Builder()
-            .url(urlBuilder.build())
-            .header("Authorization", """$AUTH_CLIENT_HEADER, Token="$token"""")
-            .header("Accept", "application/json")
-            .get()
-            .build()
-        return httpClient.newCall(req).awaitBody()
+        return try {
+            execute(token)
+        } catch (e: HttpStatusException) {
+            if (e.code == 401) {
+                val (refreshedToken, _) = ensureSession(forceRefresh = true)
+                execute(refreshedToken)
+            } else {
+                throw e
+            }
+        }
     }
 
     override suspend fun testConnection(): Result<String> = runCatching {
@@ -262,24 +294,37 @@ class JellyfinMusicSource(
 
     override suspend fun getArtists(): Result<List<Artist>> = runCatching {
         val (token, uid) = ensureSession()
-        val body = authorizedGet(
-            "Artists/AlbumArtists",
-            mapOf("UserId" to uid, "Limit" to "300")
-        )
-        json.decodeFromString(JellyfinItemsResponse.serializer(), body)
-            .items.map { item ->
-                Artist(
-                    id = "$sourceId:${item.id}",
-                    sourceId = sourceId,
-                    sourceType = sourceType,
-                    sourceName = displayName,
-                    remoteId = item.id,
-                    name = item.name,
-                    albumCount = item.childCount ?: 0,
-                    coverArtUrl = buildImageUrl(item.id, token, 300),
-                    coverArtKey = item.id
+        val pageSize = 500
+        var startIndex = 0
+        val allItems = mutableListOf<JellyfinItemDto>()
+        while (startIndex < 10_000) {
+            val body = authorizedGet(
+                "Artists/AlbumArtists",
+                mapOf(
+                    "UserId" to uid,
+                    "StartIndex" to startIndex.toString(),
+                    "Limit" to pageSize.toString()
                 )
-            }
+            )
+            val page = json.decodeFromString(JellyfinItemsResponse.serializer(), body).items
+            allItems += page
+            if (page.size < pageSize) break
+            startIndex += pageSize
+        }
+        val activeToken = accessToken ?: token
+        allItems.distinctBy { it.id }.map { item ->
+            Artist(
+                id = "$sourceId:${item.id}",
+                sourceId = sourceId,
+                sourceType = sourceType,
+                sourceName = displayName,
+                remoteId = item.id,
+                name = item.name,
+                albumCount = item.childCount ?: 0,
+                coverArtUrl = buildImageUrl(item.id, activeToken, 300),
+                coverArtKey = item.id
+            )
+        }
     }
 
     override suspend fun getArtistAlbums(artist: Artist): Result<List<Album>> = runCatching {
@@ -336,17 +381,27 @@ class JellyfinMusicSource(
 
     override suspend fun getStarredTracks(): Result<List<Track>> = runCatching {
         val (token, uid) = ensureSession()
-        val body = authorizedGet(
-            "Users/$uid/Items",
-            mapOf(
-                "IncludeItemTypes" to "Audio",
-                "Recursive" to "true",
-                "IsFavorite" to "true",
-                "Limit" to "200"
+        val pageSize = 500
+        var startIndex = 0
+        val allItems = mutableListOf<JellyfinItemDto>()
+        while (startIndex < 10_000) {
+            val body = authorizedGet(
+                "Users/$uid/Items",
+                mapOf(
+                    "IncludeItemTypes" to "Audio",
+                    "Recursive" to "true",
+                    "IsFavorite" to "true",
+                    "StartIndex" to startIndex.toString(),
+                    "Limit" to pageSize.toString()
+                )
             )
-        )
-        json.decodeFromString(JellyfinItemsResponse.serializer(), body)
-            .items.map { it.toTrack(token, uid).copy(isStarred = true) }
+            val page = json.decodeFromString(JellyfinItemsResponse.serializer(), body).items
+            allItems += page
+            if (page.size < pageSize) break
+            startIndex += pageSize
+        }
+        val activeToken = accessToken ?: token
+        allItems.distinctBy { it.id }.map { it.toTrack(activeToken, uid).copy(isStarred = true) }
     }
 
     override suspend fun search(query: String): Result<SearchResult> = runCatching {
@@ -396,17 +451,30 @@ class JellyfinMusicSource(
     }
 
     override suspend fun setStarred(track: Track, starred: Boolean): Result<Unit> = runCatching {
-        val (token, uid) = ensureSession()
-        val url = "$resolvedBaseUrl/Users/$uid/FavoriteItems/${track.remoteId}"
-        val builder = Request.Builder()
-            .url(url)
-            .header("Authorization", """$AUTH_CLIENT_HEADER, Token="$token"""")
-        val req = if (starred) {
-            builder.post("".toRequestBody(JSON_MEDIA)).build()
-        } else {
-            builder.delete().build()
+        suspend fun execute(token: String, uid: String) {
+            val url = "$resolvedBaseUrl/Users/$uid/FavoriteItems/${track.remoteId}"
+            val builder = Request.Builder()
+                .url(url)
+                .header("Authorization", """$AUTH_CLIENT_HEADER, Token="$token"""")
+            val req = if (starred) {
+                builder.post("".toRequestBody(JSON_MEDIA)).build()
+            } else {
+                builder.delete().build()
+            }
+            httpClient.newCall(req).awaitBody()
         }
-        httpClient.newCall(req).awaitBody()
+
+        val (token, uid) = ensureSession()
+        try {
+            execute(token, uid)
+        } catch (e: HttpStatusException) {
+            if (e.code == 401) {
+                val (refreshedToken, refreshedUid) = ensureSession(forceRefresh = true)
+                execute(refreshedToken, refreshedUid)
+            } else {
+                throw e
+            }
+        }
     }
 
     private fun buildStreamUrl(itemId: String, token: String, uid: String): String {
@@ -475,7 +543,9 @@ class JellyfinMusicSource(
             override fun onResponse(call: Call, response: Response) {
                 response.use { resp ->
                     if (!resp.isSuccessful) {
-                        cont.resumeWithException(IOException("Jellyfin HTTP ${resp.code}: ${resp.message}"))
+                        cont.resumeWithException(
+                            HttpStatusException(resp.code, "Jellyfin HTTP ${resp.code}: ${resp.message}")
+                        )
                         return
                     }
                     cont.resume(resp.body?.string().orEmpty())

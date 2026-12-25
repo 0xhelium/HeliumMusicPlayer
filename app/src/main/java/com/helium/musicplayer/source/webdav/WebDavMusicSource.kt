@@ -16,10 +16,14 @@ import com.helium.musicplayer.source.local.LrcParser
 import com.helium.musicplayer.source.navidrome.SubsonicAuth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Credentials
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -92,7 +96,12 @@ class WebDavMusicSource(
     private var cachedTracks: List<Track> = emptyList()
 
     @Volatile
+    private var lastScanTimestampMs: Long = 0L
+
+    @Volatile
     private var lrcUrlByBasePath: Map<String, String> = emptyMap()
+
+    private val scanMutex = Mutex()
 
     init {
         registerCredentials(config.baseUrl)
@@ -114,10 +123,13 @@ class WebDavMusicSource(
         return normalized
     }
 
-    override suspend fun testConnection(): Result<String> = runCatching {
-        val base = effectiveBaseUrl()
-        val entries = propfind("$base/")
-        "WebDAV 连接成功，根目录下发现 ${entries.size} 项"
+    override suspend fun testConnection(): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = effectiveBaseUrl()
+            val baseHttpUrl = "$base/".toHttpUrlOrNull()
+            val entries = propfind("$base/", baseHttpUrl)
+            "WebDAV 连接成功，根目录下发现 ${entries.size} 项"
+        }
     }
 
     override suspend fun getLibraryCounts(): Result<com.helium.musicplayer.core.model.LibraryCounts?> =
@@ -136,7 +148,7 @@ class WebDavMusicSource(
     override suspend fun getTracks(limit: Int, offset: Int): Result<List<Track>> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val all = if (cachedTracks.isNotEmpty() && offset > 0) cachedTracks else scanRecursive()
+                val all = if (offset > 0) ensureScanned() else ensureScanned(forceFresh = true)
                 if (offset >= all.size) emptyList()
                 else all.subList(offset, (offset + limit).coerceAtMost(all.size))
             }
@@ -172,48 +184,60 @@ class WebDavMusicSource(
         }
     }
 
-    override suspend fun getAlbumTracks(album: Album): Result<List<Track>> = runCatching {
-        ensureScanned().filter { (it.albumId ?: it.album) == album.remoteId }
+    override suspend fun getAlbumTracks(album: Album): Result<List<Track>> = withContext(Dispatchers.IO) {
+        runCatching {
+            ensureScanned().filter { (it.albumId ?: it.album) == album.remoteId }
+        }
     }
 
-    override suspend fun getArtists(): Result<List<Artist>> = runCatching {
-        ensureScanned().groupBy { it.artist }.map { (artistName, songs) ->
-            Artist(
-                id = "$sourceId:$artistName",
-                sourceId = sourceId,
-                sourceType = sourceType,
-                sourceName = displayName,
-                remoteId = artistName,
-                name = artistName,
-                albumCount = songs.map { it.album }.distinct().size,
-                coverArtUrl = songs.firstOrNull()?.coverArtUrl
-            )
-        }.sortedBy { it.name.lowercase() }
+    override suspend fun getArtists(): Result<List<Artist>> = withContext(Dispatchers.IO) {
+        runCatching {
+            ensureScanned().groupBy { it.artist }.map { (artistName, songs) ->
+                Artist(
+                    id = "$sourceId:$artistName",
+                    sourceId = sourceId,
+                    sourceType = sourceType,
+                    sourceName = displayName,
+                    remoteId = artistName,
+                    name = artistName,
+                    albumCount = songs.map { it.album }.distinct().size,
+                    coverArtUrl = songs.firstOrNull()?.coverArtUrl
+                )
+            }.sortedBy { it.name.lowercase() }
+        }
     }
 
-    override suspend fun getArtistAlbums(artist: Artist): Result<List<Album>> = runCatching {
-        getAlbums(size = 500).getOrDefault(emptyList()).filter { it.artist == artist.name }
+    override suspend fun getArtistAlbums(artist: Artist): Result<List<Album>> = withContext(Dispatchers.IO) {
+        runCatching {
+            getAlbums(size = 500).getOrDefault(emptyList()).filter { it.artist == artist.name }
+        }
     }
 
     override suspend fun getPlaylists(): Result<List<Playlist>> = Result.success(emptyList())
     override suspend fun getPlaylistTracks(playlist: Playlist): Result<List<Track>> = Result.success(emptyList())
     override suspend fun getStarredTracks(): Result<List<Track>> = Result.success(emptyList())
 
-    override suspend fun search(query: String): Result<SearchResult> = runCatching {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) return@runCatching SearchResult()
-        val tracks = ensureScanned().filter {
-            it.title.lowercase().contains(q) ||
-                it.artist.lowercase().contains(q) ||
-                it.album.lowercase().contains(q)
+    override suspend fun search(query: String): Result<SearchResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val q = query.trim().lowercase()
+            if (q.isEmpty()) return@runCatching SearchResult()
+            val tracks = ensureScanned().filter {
+                it.title.lowercase().contains(q) ||
+                    it.artist.lowercase().contains(q) ||
+                    it.album.lowercase().contains(q)
+            }
+            SearchResult(tracks = tracks)
         }
-        SearchResult(tracks = tracks)
     }
 
     override suspend fun getLyrics(track: Track): Result<Lyrics?> = withContext(Dispatchers.IO) {
         runCatching {
             val baseKey = track.remoteId.substringBeforeLast('.')
             val lrcUrl = lrcUrlByBasePath[baseKey] ?: return@runCatching null
+            val baseHttpUrl = "${effectiveBaseUrl()}/".toHttpUrlOrNull()
+            if (!isSameOrigin(baseHttpUrl, lrcUrl)) {
+                return@runCatching null
+            }
             val reqBuilder = Request.Builder().url(lrcUrl).get()
             if (config.username.isNotBlank()) {
                 reqBuilder.header("Authorization", Credentials.basic(config.username, config.password))
@@ -225,14 +249,26 @@ class WebDavMusicSource(
 
     override suspend fun setStarred(track: Track, starred: Boolean): Result<Unit> = Result.success(Unit)
 
-    private suspend fun ensureScanned(): List<Track> {
-        val cur = cachedTracks
-        return if (cur.isNotEmpty()) cur else scanRecursive()
+    private suspend fun ensureScanned(forceFresh: Boolean = false): List<Track> {
+        val now = System.currentTimeMillis()
+        val existing = cachedTracks
+        if (existing.isNotEmpty() && (!forceFresh || now - lastScanTimestampMs < 5_000L)) {
+            return existing
+        }
+        return scanMutex.withLock {
+            val lockedNow = System.currentTimeMillis()
+            val lockedExisting = cachedTracks
+            if (lockedExisting.isNotEmpty() && (!forceFresh || lockedNow - lastScanTimestampMs < 5_000L)) {
+                return@withLock lockedExisting
+            }
+            scanRecursive()
+        }
     }
 
     private suspend fun scanRecursive(maxDepth: Int = 4, maxDirs: Int = 80): List<Track> {
         val base = effectiveBaseUrl()
         val baseUri = URI("$base/")
+        val baseHttpUrl = "$base/".toHttpUrlOrNull()
         val origin = "${baseUri.scheme}://${baseUri.authority}"
 
         val queue = ArrayDeque<Pair<String, Int>>()
@@ -245,10 +281,11 @@ class WebDavMusicSource(
         while (queue.isNotEmpty() && dirsScanned < maxDirs) {
             val (dirUrl, depth) = queue.removeFirst()
             val normalizedDir = dirUrl.trimEnd('/') + "/"
+            if (!isSameOrigin(baseHttpUrl, normalizedDir)) continue
             if (!visited.add(normalizedDir)) continue
             dirsScanned++
 
-            val entries = runCatching { propfind(normalizedDir) }.getOrDefault(emptyList())
+            val entries = runCatching { propfind(normalizedDir, baseHttpUrl) }.getOrDefault(emptyList())
             val dirPathNormalized = runCatching { URI(normalizedDir).path.trimEnd('/') }.getOrDefault("")
             val children = entries.filter { entry ->
                 val p = runCatching { URI(entry.href).path.trimEnd('/') }.getOrDefault(entry.decodedPath.trimEnd('/'))
@@ -256,10 +293,10 @@ class WebDavMusicSource(
             }
 
             val coverEntry = children.firstOrNull { !it.isCollection && it.name.lowercase() in COVER_FILENAMES }
-            val coverUrl = coverEntry?.let { resolveHref(origin, it.href) }
+            val coverUrl = coverEntry?.let { resolveHref(origin, baseHttpUrl, it.href) }
 
             for (child in children) {
-                val resolvedUrl = resolveHref(origin, child.href)
+                val resolvedUrl = resolveHref(origin, baseHttpUrl, child.href) ?: continue
                 if (child.isCollection) {
                     if (depth < maxDepth) {
                         queue.add(resolvedUrl to (depth + 1))
@@ -298,18 +335,31 @@ class WebDavMusicSource(
 
         lrcUrlByBasePath = lrcMap
         cachedTracks = tracks
+        lastScanTimestampMs = System.currentTimeMillis()
         return tracks
     }
 
-    private fun resolveHref(origin: String, href: String): String {
-        return when {
+    internal fun resolveHref(origin: String, baseHttpUrl: HttpUrl?, href: String): String? {
+        val candidate = when {
             href.startsWith("http://", true) || href.startsWith("https://", true) -> href
             href.startsWith("/") -> "$origin$href"
             else -> "$origin/$href"
         }
+        return if (isSameOrigin(baseHttpUrl, candidate)) candidate else null
     }
 
-    private suspend fun propfind(url: String): List<WebDavEntry> {
+    private fun isSameOrigin(baseHttpUrl: HttpUrl?, targetUrl: String): Boolean {
+        val base = baseHttpUrl ?: return false
+        val target = targetUrl.toHttpUrlOrNull() ?: return false
+        return base.scheme.equals(target.scheme, ignoreCase = true) &&
+            base.host.equals(target.host, ignoreCase = true) &&
+            base.port == target.port
+    }
+
+    private suspend fun propfind(url: String, baseHttpUrl: HttpUrl?): List<WebDavEntry> {
+        if (!isSameOrigin(baseHttpUrl, url)) {
+            throw IOException("Refused cross-origin WebDAV PROPFIND: $url")
+        }
         val reqBuilder = Request.Builder()
             .url(url)
             .method("PROPFIND", PROPFIND_BODY.toRequestBody(XML_MEDIA))

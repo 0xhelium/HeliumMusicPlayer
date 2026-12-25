@@ -15,12 +15,16 @@ class PinyinMatcherTest {
         assertEquals("cyx", PinyinMatcher.toInitials("陈奕迅"))
         assertEquals("tz", PinyinMatcher.toInitials("陶喆"))
         assertEquals("qhc", PinyinMatcher.toInitials("青花瓷"))
+        assertEquals("tfz", PinyinMatcher.toInitials("田馥甄"))
+        assertEquals("zly", PinyinMatcher.toInitials("张靓颖"))
     }
 
     @Test
     fun matches_supportsDirectSubstringAndPinyinInitialsAndMixedText() {
         assertTrue(PinyinMatcher.matches("周杰伦", "zjl"))
         assertTrue(PinyinMatcher.matches("周杰伦", "ZJL"))
+        assertTrue(PinyinMatcher.matches("田馥甄", "tfz"))
+        assertTrue(PinyinMatcher.matches("张靓颖", "zly"))
         assertTrue(PinyinMatcher.matches("七里香", "qlx"))
         assertTrue(PinyinMatcher.matches("晴天 (Live)", "qt"))
         assertTrue(PinyinMatcher.matches("Jay Chou 周杰伦", "jay"))

@@ -108,9 +108,9 @@ private enum class MainTab(val label: String, val icon: ImageVector) {
 private sealed interface SubRoute {
     data object Search : SubRoute
     data object Settings : SubRoute
-    data object AlbumDetail : SubRoute
-    data object ArtistDetail : SubRoute
-    data object PlaylistDetail : SubRoute
+    data class AlbumDetail(val album: com.helium.musicplayer.core.model.Album) : SubRoute
+    data class ArtistDetail(val artist: com.helium.musicplayer.core.model.Artist) : SubRoute
+    data class PlaylistDetail(val playlist: com.helium.musicplayer.core.model.Playlist) : SubRoute
     data class ServerEditor(val server: ServerConfig?) : SubRoute
 }
 
@@ -210,8 +210,24 @@ fun HeliumApp(viewModel: HeliumViewModel) {
     }
 
     LaunchedEffect(subRouteStack) {
-        if (subRouteStack.lastOrNull() == SubRoute.Settings) {
-            viewModel.refreshCacheSize()
+        when (val top = subRouteStack.lastOrNull()) {
+            SubRoute.Settings -> viewModel.refreshCacheSize()
+            is SubRoute.AlbumDetail -> {
+                if (albumDetail.album?.id != top.album.id) {
+                    viewModel.openAlbum(top.album)
+                }
+            }
+            is SubRoute.ArtistDetail -> {
+                if (artistDetail.artist?.id != top.artist.id) {
+                    viewModel.openArtist(top.artist)
+                }
+            }
+            is SubRoute.PlaylistDetail -> {
+                if (playlistDetail.playlist?.id != top.playlist.id) {
+                    viewModel.openPlaylist(top.playlist)
+                }
+            }
+            else -> Unit
         }
     }
 
@@ -337,11 +353,11 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     onToggleStar = { viewModel.toggleStarred(it) },
                                     onOpenAlbum = { album ->
                                         viewModel.openAlbum(album)
-                                        pushRoute(SubRoute.AlbumDetail)
+                                        pushRoute(SubRoute.AlbumDetail(album))
                                     },
                                     onOpenArtist = { artist ->
                                         viewModel.openArtist(artist)
-                                        pushRoute(SubRoute.ArtistDetail)
+                                        pushRoute(SubRoute.ArtistDetail(artist))
                                     }
                                 )
 
@@ -404,7 +420,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     onCheckForUpdates = { viewModel.checkForUpdates(manual = true) }
                                 )
 
-                                SubRoute.AlbumDetail -> AlbumDetailScreen(
+                                is SubRoute.AlbumDetail -> AlbumDetailScreen(
                                     state = albumDetail,
                                     currentTrackId = playbackState.currentTrack?.id,
                                     isPlaying = playbackState.isPlaying,
@@ -421,17 +437,17 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                     onToggleStar = { viewModel.toggleStarred(it) }
                                 )
 
-                                SubRoute.ArtistDetail -> ArtistDetailScreen(
+                                is SubRoute.ArtistDetail -> ArtistDetailScreen(
                                     state = artistDetail,
                                     onBack = { popRoute() },
                                     onOpenAlbum = { album ->
                                         viewModel.openAlbum(album)
-                                        pushRoute(SubRoute.AlbumDetail)
+                                        pushRoute(SubRoute.AlbumDetail(album))
                                     },
                                     onRefreshArtistInfo = { viewModel.refreshCurrentArtistInfo() }
                                 )
 
-                                SubRoute.PlaylistDetail -> PlaylistDetailScreen(
+                                is SubRoute.PlaylistDetail -> PlaylistDetailScreen(
                                     state = playlistDetail,
                                     currentTrackId = playbackState.currentTrack?.id,
                                     isPlaying = playbackState.isPlaying,
@@ -495,15 +511,15 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                         onToggleStar = { viewModel.toggleStarred(it) },
                                         onOpenAlbum = { album ->
                                             viewModel.openAlbum(album)
-                                            pushRoute(SubRoute.AlbumDetail)
+                                            pushRoute(SubRoute.AlbumDetail(album))
                                         },
                                         onOpenArtist = { artist ->
                                             viewModel.openArtist(artist)
-                                            pushRoute(SubRoute.ArtistDetail)
+                                            pushRoute(SubRoute.ArtistDetail(artist))
                                         },
                                         onOpenPlaylist = { playlist ->
                                             viewModel.openPlaylist(playlist)
-                                            pushRoute(SubRoute.PlaylistDetail)
+                                            pushRoute(SubRoute.PlaylistDetail(playlist))
                                         },
                                         onSelectStatsWindow = { viewModel.setStatsWindowDays(it) }
                                     )
@@ -539,15 +555,15 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                         onToggleStar = { viewModel.toggleStarred(it) },
                                         onOpenAlbum = { album ->
                                             viewModel.openAlbum(album)
-                                            pushRoute(SubRoute.AlbumDetail)
+                                            pushRoute(SubRoute.AlbumDetail(album))
                                         },
                                         onOpenArtist = { artist ->
                                             viewModel.openArtist(artist)
-                                            pushRoute(SubRoute.ArtistDetail)
+                                            pushRoute(SubRoute.ArtistDetail(artist))
                                         },
                                         onOpenPlaylist = { playlist ->
                                             viewModel.openPlaylist(playlist)
-                                            pushRoute(SubRoute.PlaylistDetail)
+                                            pushRoute(SubRoute.PlaylistDetail(playlist))
                                         },
                                         onCreatePlaylist = { sourceId, name -> viewModel.createPlaylist(sourceId, name) },
                                         onAddServer = { pushRoute(SubRoute.ServerEditor(null)) }
@@ -560,7 +576,7 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                                         onOpenSearch = { openSearch() },
                                         onOpenPlaylist = { playlist ->
                                             viewModel.openPlaylist(playlist)
-                                            pushRoute(SubRoute.PlaylistDetail)
+                                            pushRoute(SubRoute.PlaylistDetail(playlist))
                                         },
                                         onCreatePlaylist = { sourceId, name -> viewModel.createPlaylist(sourceId, name) },
                                         onPlayMix = { viewModel.playMix(it) },
@@ -708,15 +724,15 @@ fun HeliumApp(viewModel: HeliumViewModel) {
                         dismissedNowPlayingByGesture = false
                         nowPlayingDismissFraction = 0f
                         showNowPlaying = false
-                        viewModel.openArtistForTrack(track)
-                        pushRoute(SubRoute.ArtistDetail)
+                        val artist = viewModel.openArtistForTrack(track)
+                        pushRoute(SubRoute.ArtistDetail(artist))
                     },
                     onOpenAlbumByTrack = { track ->
                         dismissedNowPlayingByGesture = false
                         nowPlayingDismissFraction = 0f
                         showNowPlaying = false
-                        viewModel.openAlbumForTrack(track)
-                        pushRoute(SubRoute.AlbumDetail)
+                        val album = viewModel.openAlbumForTrack(track)
+                        pushRoute(SubRoute.AlbumDetail(album))
                     },
                     onSearchCoverCandidates = { title, artist ->
                         viewModel.searchCoverCandidates(title, artist)

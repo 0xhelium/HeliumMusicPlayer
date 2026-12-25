@@ -134,4 +134,26 @@ class NavidromeCountsTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun getTracks_propagatesFailureWhenPaginatedSearch3Fails() = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setResponseCode(503).setBody("Service Unavailable"))
+        server.start()
+        try {
+            val cfg = ServerConfig(
+                id = "nav-err",
+                name = "Err Navidrome",
+                type = SourceType.NAVIDROME,
+                baseUrl = server.url("/").toString().trimEnd('/'),
+                username = "bob",
+                password = "pw"
+            )
+            val source = NavidromeMusicSource(cfg, OkHttpClient())
+            val res = source.getTracks(limit = 500, offset = 500)
+            org.junit.Assert.assertTrue(res.isFailure)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

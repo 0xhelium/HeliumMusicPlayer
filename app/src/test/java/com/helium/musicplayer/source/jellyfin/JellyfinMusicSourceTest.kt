@@ -82,4 +82,25 @@ class JellyfinMusicSourceTest {
         assertTrue(tracks[0].isStarred)
         assertTrue(tracks[0].streamUrl.contains("/Audio/item-1/stream?static=true"))
     }
+
+    @Test
+    fun `authorizedGet re-authenticates automatically on HTTP 401`() = runTest {
+        // Initial login
+        server.enqueue(MockResponse().setBody("""{"AccessToken":"expired-tok","User":{"Id":"u1","Name":"alice"}}"""))
+        server.enqueue(MockResponse().setBody("""{"Items":[]}"""))
+        assertTrue(source.getTracks().isSuccess)
+
+        // Next call returns 401 -> should re-login and succeed
+        server.enqueue(MockResponse().setResponseCode(401).setBody("Unauthorized"))
+        server.enqueue(MockResponse().setBody("""{"AccessToken":"fresh-tok","User":{"Id":"u1","Name":"alice"}}"""))
+        server.enqueue(
+            MockResponse().setBody(
+                """{"Items":[{"Id":"item-2","Name":"Recovered","Artists":["Muse"],"RunTimeTicks":1200000000}]}"""
+            )
+        )
+
+        val tracks = source.getTracks().getOrThrow()
+        assertEquals(1, tracks.size)
+        assertEquals("Recovered", tracks[0].title)
+    }
 }

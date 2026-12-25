@@ -10,6 +10,22 @@ object PinyinMatcher {
 
     private val gbkCharset: Charset? = runCatching { Charset.forName("GBK") }.getOrNull()
 
+    // On Android API 29+, ICU Transliterator covers all 20,000+ CJK Unified Ideographs
+    // (including all GB2312 Level-2, rare name characters, and Traditional Chinese).
+    private val icuTransliterateFn: ((String) -> String?)? = runCatching {
+        val cls = Class.forName("android.icu.text.Transliterator")
+        val getInstance = cls.getMethod("getInstance", String::class.java)
+        val transliterate = cls.getMethod("transliterate", String::class.java)
+        val instance = getInstance.invoke(null, "Han-Latin; Latin-ASCII")
+        if (instance != null) {
+            { input: String ->
+                runCatching { transliterate.invoke(instance, input) as? String }.getOrNull()
+            }
+        } else null
+    }.getOrNull()
+
+    private val icuCharCache = java.util.concurrent.ConcurrentHashMap<Char, Char>()
+
     private val SEC_POS_BOUNDS = intArrayOf(
         1601, 1637, 1833, 2078, 2274, 2302, 2433, 2594, 2787,
         3106, 3212, 3472, 3635, 3722, 3730, 3858, 4027, 4086,
@@ -43,6 +59,33 @@ object PinyinMatcher {
         '翊' to 'y', '栩' to 'x', '斐' to 'f', '宥' to 'y', '霆' to 't', '曜' to 'y',
         '岑' to 'c', '汐' to 'x', '澈' to 'c', '梵' to 'f', '谧' to 'm', '聆' to 'l',
         '弦' to 'x', '籁' to 'l', '阙' to 'q', '殇' to 's', '烬' to 'j', '萤' to 'y',
+        // Additional GB2312 Level-2 characters common in Chinese artist/song names (e.g., 田馥甄, 张靓颖)
+        '馥' to 'f', '靓' to 'l', '韬' to 't', '珺' to 'j', '璟' to 'j', '昱' to 'y',
+        '昕' to 'x', '旻' to 'm', '晟' to 's', '晔' to 'y', '晗' to 'h', '晖' to 'h',
+        '昀' to 'y', '昶' to 'c', '晏' to 'y', '暄' to 'x', '暧' to 'a', '桦' to 'h',
+        '楠' to 'n', '榕' to 'r', '槿' to 'j', '栀' to 'z', '妍' to 'y', '姝' to 's',
+        '媛' to 'y', '婵' to 'c', '婷' to 't', '娴' to 'x', '婉' to 'w', '娣' to 'd',
+        '黛' to 'd', '妃' to 'f', '茜' to 'q', '莞' to 'w', '菁' to 'j', '菡' to 'h',
+        '蓓' to 'b', '薇' to 'w', '蕙' to 'h', '薰' to 'x', '芸' to 'y', '芷' to 'z',
+        '苓' to 'l', '苒' to 'r', '茉' to 'm', '莘' to 'x', '菀' to 'w', '葭' to 'j',
+        '淼' to 'm', '鑫' to 'x', '焱' to 'y', '垚' to 'y', '淼' to 'm', '泓' to 'h',
+        '淇' to 'q', '淞' to 's', '淳' to 'c', '淼' to 'm', '瀛' to 'y', '瀚' to 'h',
+        '灏' to 'h', '霄' to 'x', '霏' to 'f', '霓' to 'n', '霭' to 'a', '岚' to 'l',
+        '峻' to 'j', '峥' to 'z', '嵘' to 'r', '巍' to 'w', '嵩' to 's', '岷' to 'm',
+        '祺' to 'q', '祥' to 'x', '禅' to 'c', '箫' to 'x', '笙' to 's', '笠' to 'l',
+        '筠' to 'y', '筱' to 'x', '筝' to 'z', '嫣' to 'y', '懿' to 'y', '珩' to 'h',
+        '琛' to 'c', '琳' to 'l', '琰' to 'y', '琬' to 'w', '琮' to 'c', '玮' to 'w',
+        '珀' to 'p', '珂' to 'k', '珉' to 'm', '珈' to 'j', '珞' to 'l', '琪' to 'q',
+        '瑛' to 'y', '瑶' to 'y', '璃' to 'l', '璞' to 'p', '璧' to 'b', '瓒' to 'z',
+        '铮' to 'z', '铠' to 'k', '铎' to 'd', '锵' to 'q', '熠' to 'y', '炜' to 'w',
+        '煊' to 'x', '焕' to 'h', '琰' to 'y', '煜' to 'y', '熙' to 'x', '薰' to 'x',
+        '袅' to 'n', '翩' to 'p', '翕' to 'x', '翱' to 'a', '翊' to 'y', '翰' to 'h',
+        '馨' to 'x', '骥' to 'j', '骏' to 'j', '骊' to 'l', '骁' to 'x', '骐' to 'q',
+        '麒' to 'q', '麟' to 'l', '鹭' to 'l', '鸾' to 'l', '鸢' to 'y', '鸿' to 'h',
+        '魅' to 'm', '魇' to 'y', '黯' to 'a', '黛' to 'd', '黠' to 'x', '黔' to 'q',
+        '绮' to 'q', '绯' to 'f', '绛' to 'j', '缇' to 't', '缈' to 'm', '缪' to 'm',
+        '聆' to 'l', '聿' to 'y', '胤' to 'y', '滕' to 't', '胧' to 'l', '朦' to 'm',
+        '岚' to 'l', '岑' to 'c', '岚' to 'l', '岱' to 'd', '岳' to 'y', '岷' to 'm',
         // Common Traditional Chinese characters in Hong Kong / Taiwan music libraries
         '陳' to 'c', '張' to 'z', '劉' to 'l', '黃' to 'h', '趙' to 'z', '吳' to 'w',
         '許' to 'x', '楊' to 'y', '孫' to 's', '馬' to 'm', '羅' to 'l', '謝' to 'x',
@@ -80,19 +123,31 @@ object PinyinMatcher {
         if (ch in 'A'..'Z') return ch.lowercaseChar()
         EXTRA_HANZI_INITIALS[ch]?.let { return it }
         if (ch.code < 0x4E00 || ch.code > 0x9FFF) return null
-        val charset = gbkCharset ?: return null
-        val bytes = ch.toString().toByteArray(charset)
-        if (bytes.size < 2) return null
-        val sec = (bytes[0].toInt() and 0xFF) - 160
-        val pos = (bytes[1].toInt() and 0xFF) - 160
-        if (sec < 16 || sec > 55) return null
-        val code = sec * 100 + pos
-        for (i in 0 until FIRST_LETTERS.size) {
-            if (code >= SEC_POS_BOUNDS[i] && code < SEC_POS_BOUNDS[i + 1]) {
-                return FIRST_LETTERS[i]
+        val charset = gbkCharset
+        if (charset != null) {
+            val bytes = ch.toString().toByteArray(charset)
+            if (bytes.size >= 2) {
+                val sec = (bytes[0].toInt() and 0xFF) - 160
+                val pos = (bytes[1].toInt() and 0xFF) - 160
+                if (sec in 16..55) {
+                    val code = sec * 100 + pos
+                    for (i in 0 until FIRST_LETTERS.size) {
+                        if (code >= SEC_POS_BOUNDS[i] && code < SEC_POS_BOUNDS[i + 1]) {
+                            return FIRST_LETTERS[i]
+                        }
+                    }
+                }
             }
         }
-        return null
+        // Fallback to Android ICU Transliterator for any GB2312 Level-2 / rare CJK character
+        val fn = icuTransliterateFn ?: return null
+        icuCharCache[ch]?.let { return it }
+        val translit = fn(ch.toString())?.trim().orEmpty()
+        val firstAscii = translit.firstOrNull { it in 'a'..'z' || it in 'A'..'Z' }?.lowercaseChar()
+        if (firstAscii != null) {
+            icuCharCache[ch] = firstAscii
+        }
+        return firstAscii
     }
 
     fun toInitials(text: String): String {

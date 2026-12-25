@@ -213,14 +213,20 @@ class MetadataEnrichmentService(
         isLenient = true
     }
 
+    private val trackWriteMutex = kotlinx.coroutines.sync.Mutex()
+
     suspend fun getCachedTrackEnrichment(trackId: String): TrackMetadataEnrichmentEntity? {
         return runCatching { cacheDao?.getTrackMetadata(trackId) }.getOrNull()
     }
 
     suspend fun saveManualCover(trackId: String, coverUrl: String, sourceName: String = "手动替换") =
         withContext(Dispatchers.IO) {
-            val existing = runCatching { cacheDao?.getTrackMetadata(trackId) }.getOrNull()
-            saveTrackEnrichment(trackId, existing, coverUrl = coverUrl, sourceName = sourceName)
+            saveTrackEnrichment(
+                trackId = trackId,
+                coverUrl = coverUrl,
+                updateCover = true,
+                sourceName = sourceName
+            )
         }
 
     suspend fun saveManualLyrics(
@@ -229,16 +235,13 @@ class MetadataEnrichmentService(
         plainText: String?,
         sourceName: String = "手动替换"
     ) = withContext(Dispatchers.IO) {
-        val existing = runCatching { cacheDao?.getTrackMetadata(trackId) }.getOrNull()
-        val merged = TrackMetadataEnrichmentEntity(
+        saveTrackEnrichment(
             trackId = trackId,
-            coverUrl = existing?.coverUrl,
             lyricsLrc = syncedLrc?.takeIf { it.isNotBlank() },
             lyricsPlain = plainText?.takeIf { it.isNotBlank() },
-            sourceName = sourceName,
-            updatedAtMs = System.currentTimeMillis()
+            updateLyrics = true,
+            sourceName = sourceName
         )
-        runCatching { cacheDao?.upsertTrackMetadata(merged) }
     }
 
     suspend fun searchCoverCandidates(
@@ -429,7 +432,13 @@ class MetadataEnrichmentService(
             fetchCustomLyrics(track, prefs.customLyricsApiUrl)?.let { (lrc, plain) ->
                 val parsed = parseLyricsPair(lrc, plain)
                 if (parsed != null && !parsed.isEmpty) {
-                    saveTrackEnrichment(track.id, existing, lyricsLrc = lrc, lyricsPlain = plain, sourceName = "自定义接口")
+                    saveTrackEnrichment(
+                        trackId = track.id,
+                        lyricsLrc = lrc?.takeIf { it.isNotBlank() },
+                        lyricsPlain = plain?.takeIf { it.isNotBlank() },
+                        updateLyrics = true,
+                        sourceName = "自定义接口"
+                    )
                     return@withContext parsed
                 }
             }
@@ -440,7 +449,13 @@ class MetadataEnrichmentService(
             fetchFromLrclib(track)?.let { (lrc, plain) ->
                 val parsed = parseLyricsPair(lrc, plain)
                 if (parsed != null && !parsed.isEmpty) {
-                    saveTrackEnrichment(track.id, existing, lyricsLrc = lrc, lyricsPlain = plain, sourceName = "LRCLIB")
+                    saveTrackEnrichment(
+                        trackId = track.id,
+                        lyricsLrc = lrc?.takeIf { it.isNotBlank() },
+                        lyricsPlain = plain?.takeIf { it.isNotBlank() },
+                        updateLyrics = true,
+                        sourceName = "LRCLIB"
+                    )
                     return@withContext parsed
                 }
             }
@@ -464,7 +479,7 @@ class MetadataEnrichmentService(
         // 1. iTunes Search API (fast, reliable, high-res 600x600 artwork)
         if (prefs.enrichUseItunes) {
             fetchCoverFromItunes(track)?.let { url ->
-                saveTrackEnrichment(track.id, existing, coverUrl = url, sourceName = "iTunes")
+                saveTrackEnrichment(trackId = track.id, coverUrl = url, updateCover = true, sourceName = "iTunes")
                 return@withContext url
             }
         }
@@ -472,7 +487,7 @@ class MetadataEnrichmentService(
         // 2. MusicBrainz + Cover Art Archive
         if (prefs.enrichUseMusicBrainz) {
             fetchCoverFromMusicBrainz(track)?.let { url ->
-                saveTrackEnrichment(track.id, existing, coverUrl = url, sourceName = "CoverArtArchive")
+                saveTrackEnrichment(trackId = track.id, coverUrl = url, updateCover = true, sourceName = "CoverArtArchive")
                 return@withContext url
             }
         }
@@ -480,7 +495,7 @@ class MetadataEnrichmentService(
         // 3. Optional Last.fm track/album artwork
         if (prefs.lastFmApiKey.isNotBlank()) {
             fetchCoverFromLastFm(track, prefs.lastFmApiKey)?.let { url ->
-                saveTrackEnrichment(track.id, existing, coverUrl = url, sourceName = "Last.fm")
+                saveTrackEnrichment(trackId = track.id, coverUrl = url, updateCover = true, sourceName = "Last.fm")
                 return@withContext url
             }
         }
@@ -575,21 +590,28 @@ class MetadataEnrichmentService(
 
     private suspend fun saveTrackEnrichment(
         trackId: String,
-        existing: TrackMetadataEnrichmentEntity?,
         coverUrl: String? = null,
         lyricsLrc: String? = null,
         lyricsPlain: String? = null,
+        updateCover: Boolean = false,
+        updateLyrics: Boolean = false,
         sourceName: String
     ) {
-        val merged = TrackMetadataEnrichmentEntity(
-            trackId = trackId,
-            coverUrl = coverUrl ?: existing?.coverUrl,
-            lyricsLrc = lyricsLrc ?: existing?.lyricsLrc,
-            lyricsPlain = lyricsPlain ?: existing?.lyricsPlain,
-            sourceName = sourceName,
-            updatedAtMs = System.currentTimeMillis()
-        )
-        runCatching { cacheDao?.upsertTrackMetadata(merged) }
+        trackWriteMutex.lock()
+        try {
+            val latest = runCatching { cacheDao?.getTrackMetadata(trackId) }.getOrNull()
+            val merged = TrackMetadataEnrichmentEntity(
+                trackId = trackId,
+                coverUrl = if (updateCover) coverUrl else latest?.coverUrl,
+                lyricsLrc = if (updateLyrics) lyricsLrc else latest?.lyricsLrc,
+                lyricsPlain = if (updateLyrics) lyricsPlain else latest?.lyricsPlain,
+                sourceName = sourceName,
+                updatedAtMs = System.currentTimeMillis()
+            )
+            runCatching { cacheDao?.upsertTrackMetadata(merged) }
+        } finally {
+            trackWriteMutex.unlock()
+        }
     }
 
     private fun cachedLyricsOf(entity: TrackMetadataEnrichmentEntity?): Lyrics? {

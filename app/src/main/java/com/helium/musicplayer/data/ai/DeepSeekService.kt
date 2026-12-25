@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -19,15 +20,20 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 data class AiTrackPick(
     val track: Track,
@@ -576,7 +582,7 @@ class DeepSeekService(baseHttpClient: OkHttpClient) {
         }
     }
 
-    private fun tagMoodChunk(
+    private suspend fun tagMoodChunk(
         apiKey: String,
         baseUrl: String,
         model: String,
@@ -875,7 +881,7 @@ class DeepSeekService(baseHttpClient: OkHttpClient) {
         return null
     }
 
-    private fun sendChatCompletion(
+    private suspend fun sendChatCompletion(
         task: String,
         apiKey: String,
         baseUrl: String,
@@ -891,7 +897,7 @@ class DeepSeekService(baseHttpClient: OkHttpClient) {
         val effectiveMaxTokens = if (isReasoner) maxOf(maxTokens, 8192) else maxTokens
         val promptChars = systemPrompt.length + userPrompt.length
 
-        fun executeRequest(useJsonFormat: Boolean): CompletionResult {
+        suspend fun executeRequest(useJsonFormat: Boolean): CompletionResult {
             val reqObj = ChatCompletionRequest(
                 model = model,
                 messages = listOf(
@@ -911,133 +917,148 @@ class DeepSeekService(baseHttpClient: OkHttpClient) {
                 .post(bodyStr.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
-                val respBody = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    val errMsg = runCatching {
-                        json.decodeFromString(ChatCompletionResponse.serializer(), respBody).error?.message
-                    }.getOrNull()
+            val (httpCode, isSuccessful, respBody) = httpClient.newCall(request).awaitHttpResult()
+            if (!isSuccessful) {
+                val errMsg = runCatching {
+                    json.decodeFromString(ChatCompletionResponse.serializer(), respBody).error?.message
+                }.getOrNull()
 
-                    // Auto-retry without response_format if custom/proxy endpoint rejects json_object
-                    if (response.code == 400 && useJsonFormat && !isReasoner) {
-                        recordLog(
-                            AiDiagnosticEntry(
-                                task = "$task (自动降级重试)",
-                                model = model,
-                                endpoint = endpoint,
-                                success = false,
-                                httpCode = response.code,
-                                promptChars = promptChars,
-                                itemCount = itemCount,
-                                summary = "HTTP 400 (${errMsg ?: "response_format不兼容"})，已自动关闭 json_object 重试",
-                                rawSnippet = respBody
-                            )
-                        )
-                        return executeRequest(useJsonFormat = false)
-                    }
-
-                    val hint = when (response.code) {
-                        401 -> "API Key 无效或已过期 (HTTP 401)"
-                        402 -> "DeepSeek 账户余额不足 (HTTP 402)"
-                        429 -> "请求过于频繁或额度受限 (HTTP 429)"
-                        else -> errMsg ?: "DeepSeek 接口异常 (HTTP ${response.code})"
-                    }
+                // Auto-retry without response_format if custom/proxy endpoint rejects json_object
+                if (httpCode == 400 && useJsonFormat && !isReasoner) {
                     recordLog(
                         AiDiagnosticEntry(
-                            task = task,
+                            task = "$task (自动降级重试)",
                             model = model,
                             endpoint = endpoint,
                             success = false,
-                            httpCode = response.code,
+                            httpCode = httpCode,
                             promptChars = promptChars,
                             itemCount = itemCount,
-                            summary = hint,
+                            summary = "HTTP 400 (${errMsg ?: "response_format不兼容"})，已自动关闭 json_object 重试",
                             rawSnippet = respBody
                         )
                     )
-                    throw IOException(hint)
+                    return executeRequest(useJsonFormat = false)
                 }
 
-                val parsed = runCatching {
-                    json.decodeFromString(ChatCompletionResponse.serializer(), respBody)
-                }.getOrElse { parseErr ->
-                    recordLog(
-                        AiDiagnosticEntry(
-                            task = task,
-                            model = model,
-                            endpoint = endpoint,
-                            success = false,
-                            httpCode = response.code,
-                            promptChars = promptChars,
-                            itemCount = itemCount,
-                            summary = "接口返回非标准 JSON 响应包: ${parseErr.message}",
-                            rawSnippet = respBody
-                        )
+                val hint = when (httpCode) {
+                    401 -> "API Key 无效或已过期 (HTTP 401)"
+                    402 -> "DeepSeek 账户余额不足 (HTTP 402)"
+                    429 -> "请求过于频繁或额度受限 (HTTP 429)"
+                    else -> errMsg ?: "DeepSeek 接口异常 (HTTP $httpCode)"
+                }
+                recordLog(
+                    AiDiagnosticEntry(
+                        task = task,
+                        model = model,
+                        endpoint = endpoint,
+                        success = false,
+                        httpCode = httpCode,
+                        promptChars = promptChars,
+                        itemCount = itemCount,
+                        summary = hint,
+                        rawSnippet = respBody
                     )
-                    throw IOException("AI 接口返回格式异常（非标准 OpenAI 响应体，可查看诊断日志）", parseErr)
-                }
-
-                parsed.error?.message?.let { apiErr ->
-                    recordLog(
-                        AiDiagnosticEntry(
-                            task = task,
-                            model = model,
-                            endpoint = endpoint,
-                            success = false,
-                            httpCode = response.code,
-                            promptChars = promptChars,
-                            itemCount = itemCount,
-                            summary = "接口业务错误: $apiErr",
-                            rawSnippet = respBody
-                        )
-                    )
-                    throw IOException(apiErr)
-                }
-
-                val choice = parsed.choices.firstOrNull()
-                val rawContent = choice?.message?.content?.trim().orEmpty()
-                val reasoning = choice?.message?.reasoning_content?.trim()
-                val finishReason = choice?.finish_reason
-
-                val finalContent = if (rawContent.isNotBlank()) {
-                    rawContent
-                } else if (!reasoning.isNullOrBlank() && reasoning.contains('{') && reasoning.contains('}')) {
-                    reasoning
-                } else {
-                    val reasonHint = if (finishReason == "length") {
-                        "模型思考/输出超出长度上限被截断（finish_reason=length），建议切换为 deepseek-chat 模型"
-                    } else {
-                        "DeepSeek 返回了空内容（finish_reason=${finishReason ?: "unknown"}），请重试"
-                    }
-                    recordLog(
-                        AiDiagnosticEntry(
-                            task = task,
-                            model = model,
-                            endpoint = endpoint,
-                            success = false,
-                            httpCode = response.code,
-                            finishReason = finishReason,
-                            promptChars = promptChars,
-                            itemCount = itemCount,
-                            summary = reasonHint,
-                            rawSnippet = respBody
-                        )
-                    )
-                    throw IOException(reasonHint)
-                }
-
-                return CompletionResult(
-                    content = finalContent,
-                    reasoningContent = reasoning,
-                    finishReason = finishReason,
-                    httpCode = response.code,
-                    endpoint = endpoint
                 )
+                throw IOException(hint)
             }
+
+            val parsed = runCatching {
+                json.decodeFromString(ChatCompletionResponse.serializer(), respBody)
+            }.getOrElse { parseErr ->
+                recordLog(
+                    AiDiagnosticEntry(
+                        task = task,
+                        model = model,
+                        endpoint = endpoint,
+                        success = false,
+                        httpCode = httpCode,
+                        promptChars = promptChars,
+                        itemCount = itemCount,
+                        summary = "接口返回非标准 JSON 响应包: ${parseErr.message}",
+                        rawSnippet = respBody
+                    )
+                )
+                throw IOException("AI 接口返回格式异常（非标准 OpenAI 响应体，可查看诊断日志）", parseErr)
+            }
+
+            parsed.error?.message?.let { apiErr ->
+                recordLog(
+                    AiDiagnosticEntry(
+                        task = task,
+                        model = model,
+                        endpoint = endpoint,
+                        success = false,
+                        httpCode = httpCode,
+                        promptChars = promptChars,
+                        itemCount = itemCount,
+                        summary = "接口业务错误: $apiErr",
+                        rawSnippet = respBody
+                    )
+                )
+                throw IOException(apiErr)
+            }
+
+            val choice = parsed.choices.firstOrNull()
+            val rawContent = choice?.message?.content?.trim().orEmpty()
+            val reasoning = choice?.message?.reasoning_content?.trim()
+            val finishReason = choice?.finish_reason
+
+            val finalContent = if (rawContent.isNotBlank()) {
+                rawContent
+            } else {
+                val reasonHint = if (finishReason == "length") {
+                    "模型思考/输出超出长度上限被截断（finish_reason=length），建议切换为 deepseek-chat 模型"
+                } else {
+                    "DeepSeek 返回了空内容（finish_reason=${finishReason ?: "unknown"}），请重试"
+                }
+                recordLog(
+                    AiDiagnosticEntry(
+                        task = task,
+                        model = model,
+                        endpoint = endpoint,
+                        success = false,
+                        httpCode = httpCode,
+                        finishReason = finishReason,
+                        promptChars = promptChars,
+                        itemCount = itemCount,
+                        summary = reasonHint,
+                        rawSnippet = respBody
+                    )
+                )
+                throw IOException(reasonHint)
+            }
+
+            return CompletionResult(
+                content = finalContent,
+                reasoningContent = reasoning,
+                finishReason = finishReason,
+                httpCode = httpCode,
+                endpoint = endpoint
+            )
         }
 
         return executeRequest(useJsonFormat = requireJson)
     }
+
+    private suspend fun Call.awaitHttpResult(): Triple<Int, Boolean, String> =
+        suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { cancel() }
+            enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    response.use { resp ->
+                        val body = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
+                        if (cont.isActive) {
+                            cont.resume(Triple(resp.code, resp.isSuccessful, body))
+                        }
+                    }
+                }
+            })
+        }
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()

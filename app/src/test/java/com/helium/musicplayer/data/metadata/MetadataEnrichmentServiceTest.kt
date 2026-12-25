@@ -3,6 +3,7 @@ package com.helium.musicplayer.data.metadata
 import com.helium.musicplayer.core.model.SourceType
 import com.helium.musicplayer.core.model.Track
 import com.helium.musicplayer.data.AppPreferences
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
@@ -113,5 +114,90 @@ class MetadataEnrichmentServiceTest {
             com.helium.musicplayer.core.model.LyricLine(4000L, "마음이 닿기를 바라")
         )
         org.junit.Assert.assertFalse(MetadataEnrichmentService.isPredominantlyChineseLyrics(koreanLines))
+    }
+
+    @Test
+    fun forceRefreshPlainLyricsClearsOldLrcAndConcurrentWritesDoNotClobber() = runBlocking {
+        val store = java.util.concurrent.ConcurrentHashMap<String, com.helium.musicplayer.data.db.TrackMetadataEnrichmentEntity>()
+        val fakeDao = java.lang.reflect.Proxy.newProxyInstance(
+            com.helium.musicplayer.data.db.LibraryCacheDao::class.java.classLoader,
+            arrayOf(com.helium.musicplayer.data.db.LibraryCacheDao::class.java)
+        ) { _, method, args ->
+            when (method.name) {
+                "getTrackMetadata" -> store[args[0] as String]
+                "upsertTrackMetadata" -> {
+                    val entity = args[0] as com.helium.musicplayer.data.db.TrackMetadataEnrichmentEntity
+                    store[entity.trackId] = entity
+                    Unit
+                }
+                else -> null
+            }
+        } as com.helium.musicplayer.data.db.LibraryCacheDao
+
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.startsWith("/api/get") -> {
+                        Thread.sleep(60)
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"id":102,"trackName":"晴天","artistName":"周杰伦","plainLyrics":"新的纯文本歌词第一行"}"""
+                        )
+                    }
+                    path.startsWith("/search") && path.contains("entity=song") -> {
+                        Thread.sleep(40)
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"results":[{"trackName":"晴天","artistName":"周杰伦","artworkUrl100":"https://is1-ssl.mzstatic.com/image/thumb/100x100bb.jpg"}]}"""
+                        )
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        try {
+            val base = server.url("/").toString().trimEnd('/')
+            val service = MetadataEnrichmentService(
+                httpClient = OkHttpClient(),
+                cacheDao = fakeDao,
+                lrclibBaseUrl = base,
+                itunesBaseUrl = base,
+                musicBrainzBaseUrl = base,
+                coverArtArchiveBaseUrl = base,
+                deezerBaseUrl = base,
+                zhWikiBaseUrl = base,
+                enWikiBaseUrl = base,
+                lastFmBaseUrl = base
+            )
+            val track = sampleTrack()
+            // Seed stale synced LRC before force refresh
+            store[track.id] = com.helium.musicplayer.data.db.TrackMetadataEnrichmentEntity(
+                trackId = track.id,
+                coverUrl = null,
+                lyricsLrc = "[00:01.00]旧同步歌词",
+                lyricsPlain = null,
+                sourceName = "LRCLIB",
+                updatedAtMs = 1L
+            )
+
+            // Run cover & lyrics enrichment concurrently
+            val coverJob = async { service.fetchMissingCoverUrl(track, AppPreferences(), forceRefresh = true) }
+            val lyricsJob = async { service.fetchMissingLyrics(track, AppPreferences(), forceRefresh = true) }
+            val cover = coverJob.await()
+            val lyrics = lyricsJob.await()
+
+            assertNotNull(cover)
+            assertNotNull(lyrics)
+            val saved = store[track.id]
+            assertNotNull(saved)
+            // Cover and plain lyrics both preserved without clobbering each other
+            assertEquals("https://is1-ssl.mzstatic.com/image/thumb/600x600bb.jpg", saved!!.coverUrl)
+            assertEquals("新的纯文本歌词第一行", saved.lyricsPlain)
+            // Stale synced LRC must be cleared, not resurrected!
+            org.junit.Assert.assertNull(saved.lyricsLrc)
+        } finally {
+            server.shutdown()
+        }
     }
 }

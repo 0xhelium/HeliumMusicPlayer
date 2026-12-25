@@ -3,13 +3,16 @@ package com.helium.musicplayer.player
 import android.content.Context
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.CacheEvictor
+import androidx.media3.datasource.cache.CacheSpan
 import androidx.media3.datasource.cache.CacheWriter
-import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import coil.Coil
@@ -21,12 +24,81 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.io.File
 import java.util.Collections
+import java.util.TreeSet
+
+@OptIn(UnstableApi::class)
+internal class DynamicLruCacheEvictor(initialMaxBytes: Long) : CacheEvictor {
+
+    @Volatile
+    var maxBytes: Long = initialMaxBytes
+        private set
+
+    private val leastRecentlyUsed: TreeSet<CacheSpan> = TreeSet { lhs, rhs ->
+        val d = lhs.lastTouchTimestamp - rhs.lastTouchTimestamp
+        if (d == 0L) lhs.compareTo(rhs) else if (d < 0L) -1 else 1
+    }
+
+    private var currentSize: Long = 0L
+
+    override fun requiresCacheSpanTouches(): Boolean = true
+
+    override fun onCacheInitialized() = Unit
+
+    @Synchronized
+    override fun onStartFile(cache: Cache, key: String, position: Long, length: Long) {
+        if (length != C.LENGTH_UNSET.toLong()) {
+            evictCache(cache, length)
+        }
+    }
+
+    @Synchronized
+    override fun onSpanAdded(cache: Cache, span: CacheSpan) {
+        leastRecentlyUsed.add(span)
+        currentSize += span.length
+        evictCache(cache, 0L)
+    }
+
+    @Synchronized
+    override fun onSpanRemoved(cache: Cache, span: CacheSpan) {
+        if (leastRecentlyUsed.remove(span)) {
+            currentSize -= span.length
+        }
+    }
+
+    @Synchronized
+    override fun onSpanTouched(cache: Cache, oldSpan: CacheSpan, newSpan: CacheSpan) {
+        onSpanRemoved(cache, oldSpan)
+        onSpanAdded(cache, newSpan)
+    }
+
+    @Synchronized
+    fun updateMaxBytes(newMaxBytes: Long, cache: Cache?) {
+        maxBytes = newMaxBytes.coerceAtLeast(128L * 1024L * 1024L)
+        if (cache != null) {
+            evictCache(cache, 0L)
+        }
+    }
+
+    private fun evictCache(cache: Cache, requiredSpace: Long) {
+        val limit = maxBytes
+        while (currentSize + requiredSpace > limit && leastRecentlyUsed.isNotEmpty()) {
+            val oldest = leastRecentlyUsed.first()
+            cache.removeSpan(oldest)
+        }
+    }
+}
 
 @OptIn(UnstableApi::class)
 class AudioCacheManager(
     private val context: Context,
     maxCacheMb: Int = 1024
 ) {
+    companion object {
+        private const val PREFS_NAME = "helium_audio_cache_prefs"
+        private const val KEY_LIMIT_MB = "stream_cache_limit_mb"
+    }
+
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val cacheDir: File = File(context.cacheDir, "media_stream_cache").apply { mkdirs() }
     private val dbProvider = StandaloneDatabaseProvider(context.applicationContext)
     private val inFlightPrefetches = Collections.synchronizedSet(HashSet<String>())
@@ -35,12 +107,26 @@ class AudioCacheManager(
     private var cache: SimpleCache? = null
 
     @Volatile
-    private var currentLimitBytes: Long = maxCacheMb.coerceAtLeast(128).toLong() * 1024L * 1024L
+    private var currentLimitBytes: Long =
+        prefs.getInt(KEY_LIMIT_MB, maxCacheMb).coerceAtLeast(128).toLong() * 1024L * 1024L
+
+    private val evictor = DynamicLruCacheEvictor(currentLimitBytes)
+
+    fun getCurrentLimitMb(): Int = (currentLimitBytes / (1024L * 1024L)).toInt()
+
+    @Synchronized
+    fun updateCacheLimitMb(limitMb: Int) {
+        val clampedMb = limitMb.coerceAtLeast(128)
+        val newBytes = clampedMb.toLong() * 1024L * 1024L
+        currentLimitBytes = newBytes
+        prefs.edit().putInt(KEY_LIMIT_MB, clampedMb).apply()
+        evictor.updateMaxBytes(newBytes, cache)
+    }
 
     @Synchronized
     fun getOrCreateCache(): SimpleCache {
         cache?.let { return it }
-        val evictor = LeastRecentlyUsedCacheEvictor(currentLimitBytes)
+        evictor.updateMaxBytes(currentLimitBytes, null)
         return SimpleCache(cacheDir, evictor, dbProvider).also { cache = it }
     }
 

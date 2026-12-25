@@ -374,5 +374,46 @@ class DeepSeekServiceTest {
         assertEquals(listOf("治愈"), r2["nav:s1"])
         assertEquals(listOf("专注", "通勤"), r2["nav:s3"])
     }
+
+    @Test
+    fun emptyContentWithBracesInReasoningContentFailsInsteadOfParsingReasoning() = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    """
+                    {
+                      "choices": [
+                        {
+                          "finish_reason": "length",
+                          "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "reasoning_content": "Let me plan the JSON structure like {\"title\":\"Draft\",\"picks\":[{\"idx\":1}]}..."
+                          }
+                        }
+                      ]
+                    }
+                    """.trimIndent()
+                )
+        )
+        server.start()
+        try {
+            val service = DeepSeekService(OkHttpClient())
+            val res = service.generatePlaylist(
+                apiKey = "sk-test",
+                baseUrl = server.url("/").toString().trimEnd('/'),
+                model = "deepseek-reasoner",
+                tracks = listOf(makeTrack(1)),
+                starredTracks = emptyList(),
+                history = emptyList(),
+                targetCount = 1
+            )
+            assertTrue(res.isFailure)
+        } finally {
+            server.shutdown()
+        }
+    }
 }
 

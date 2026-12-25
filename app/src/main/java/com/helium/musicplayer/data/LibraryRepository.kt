@@ -10,6 +10,7 @@ import com.helium.musicplayer.core.model.ServerConfig
 import com.helium.musicplayer.core.model.SourceType
 import com.helium.musicplayer.core.model.Track
 import com.helium.musicplayer.data.db.LibraryCacheDao
+import com.helium.musicplayer.data.db.OfflineTrackEntity
 import com.helium.musicplayer.data.db.toCachedEntity
 import com.helium.musicplayer.data.db.toDomain
 import com.helium.musicplayer.source.MusicSource
@@ -21,6 +22,14 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import okhttp3.OkHttpClient
+import java.io.File
+
+data class PagedLoadResult<T>(
+    val items: List<T> = emptyList(),
+    val hasMore: Boolean = false,
+    val nextOffsetsBySource: Map<String, Int> = emptyMap(),
+    val errors: List<String> = emptyList()
+)
 
 data class LibrarySnapshot(
     val tracks: List<Track> = emptyList(),
@@ -34,6 +43,8 @@ data class LibrarySnapshot(
     val totalPlaylistCount: Int = 0,
     val hasMoreTracks: Boolean = false,
     val hasMoreAlbums: Boolean = false,
+    val trackOffsetsBySource: Map<String, Int> = emptyMap(),
+    val albumOffsetsBySource: Map<String, Int> = emptyMap(),
     val errors: List<String> = emptyList()
 )
 
@@ -158,11 +169,42 @@ class LibraryRepository(
                 val playlistsRes = playlistsDeferred.await()
                 val starredRes = starredDeferred.await()
 
-                val tracks = tracksRes.getOrDefault(emptyList()).applyOfflinePaths(offlineMap)
-                val albums = albumsRes.getOrDefault(emptyList())
-                val artists = artistsRes.getOrDefault(emptyList())
-                val playlists = playlistsRes.getOrDefault(emptyList())
-                val starred = starredRes.getOrDefault(emptyList()).applyOfflinePaths(offlineMap)
+                val tracks = if (tracksRes.isSuccess) {
+                    tracksRes.getOrDefault(emptyList()).applyOfflinePaths(offlineMap)
+                } else {
+                    cacheDao?.getTracks(listOf(source.sourceId))
+                        .orEmpty()
+                        .map { it.toDomain(offlineMap) }
+                }
+                val albums = if (albumsRes.isSuccess) {
+                    albumsRes.getOrDefault(emptyList())
+                } else {
+                    cacheDao?.getAlbums(listOf(source.sourceId))
+                        .orEmpty()
+                        .map { it.toDomain() }
+                }
+                val artists = if (artistsRes.isSuccess) {
+                    artistsRes.getOrDefault(emptyList())
+                } else {
+                    cacheDao?.getArtists(listOf(source.sourceId))
+                        .orEmpty()
+                        .map { it.toDomain() }
+                }
+                val playlists = if (playlistsRes.isSuccess) {
+                    playlistsRes.getOrDefault(emptyList())
+                } else {
+                    cacheDao?.getPlaylists(listOf(source.sourceId))
+                        .orEmpty()
+                        .map { it.toDomain() }
+                }
+                val starred = if (starredRes.isSuccess) {
+                    starredRes.getOrDefault(emptyList()).applyOfflinePaths(offlineMap)
+                } else {
+                    cacheDao?.getTracks(listOf(source.sourceId))
+                        .orEmpty()
+                        .map { it.toDomain(offlineMap) }
+                        .filter { it.isStarred }
+                }
 
                 // Update Room cache when fetch succeeded
                 cacheDao?.let { dao ->
@@ -195,6 +237,11 @@ class LibraryRepository(
                 val totalArtists = maxOf(exactCounts?.artists ?: 0, artists.size)
                 val totalPlaylists = maxOf(exactCounts?.playlists ?: 0, playlists.size)
 
+                val sourceHasMoreTracks = tracksRes.isSuccess &&
+                    (tracks.size >= TRACK_PAGE_SIZE || totalTracks > tracks.size)
+                val sourceHasMoreAlbums = albumsRes.isSuccess &&
+                    (albums.size >= ALBUM_PAGE_SIZE || totalAlbums > albums.size)
+
                 LibrarySnapshot(
                     tracks = tracks,
                     albums = albums,
@@ -205,8 +252,10 @@ class LibraryRepository(
                     totalAlbumCount = totalAlbums,
                     totalArtistCount = totalArtists,
                     totalPlaylistCount = totalPlaylists,
-                    hasMoreTracks = tracks.size >= TRACK_PAGE_SIZE || totalTracks > tracks.size,
-                    hasMoreAlbums = albums.size >= ALBUM_PAGE_SIZE || totalAlbums > albums.size,
+                    hasMoreTracks = sourceHasMoreTracks,
+                    hasMoreAlbums = sourceHasMoreAlbums,
+                    trackOffsetsBySource = if (sourceHasMoreTracks) mapOf(source.sourceId to TRACK_PAGE_SIZE) else emptyMap(),
+                    albumOffsetsBySource = if (sourceHasMoreAlbums) mapOf(source.sourceId to ALBUM_PAGE_SIZE) else emptyMap(),
                     errors = sourceErrors
                 )
             }
@@ -224,6 +273,8 @@ class LibraryRepository(
             totalPlaylistCount = perSourceResults.sumOf { it.totalPlaylistCount },
             hasMoreTracks = perSourceResults.any { it.hasMoreTracks },
             hasMoreAlbums = perSourceResults.any { it.hasMoreAlbums },
+            trackOffsetsBySource = perSourceResults.fold(emptyMap()) { acc, r -> acc + r.trackOffsetsBySource },
+            albumOffsetsBySource = perSourceResults.fold(emptyMap()) { acc, r -> acc + r.albumOffsetsBySource },
             errors = perSourceResults.flatMap { it.errors }.distinct()
         )
     }
@@ -232,23 +283,51 @@ class LibraryRepository(
         servers: List<ServerConfig>,
         localEnabled: Boolean,
         sourceFilter: String,
-        offset: Int
-    ): Pair<List<Track>, Boolean> = coroutineScope {
+        offset: Int,
+        offsetsBySource: Map<String, Int> = emptyMap()
+    ): PagedLoadResult<Track> = coroutineScope {
         val sources = resolveSources(servers, localEnabled, sourceFilter)
         val offlineMap = offlineDownloadManager?.getOfflinePathMap().orEmpty()
-        val batches = sources.map { src ->
+        val activeSources = if (offsetsBySource.isNotEmpty()) {
+            sources.filter { it.sourceId in offsetsBySource }
+        } else {
+            sources
+        }
+        val perSource = activeSources.map { src ->
+            val srcOffset = offsetsBySource[src.sourceId] ?: offset
             async {
-                src.getTracks(limit = TRACK_PAGE_SIZE, offset = offset)
-                    .getOrDefault(emptyList())
-                    .applyOfflinePaths(offlineMap)
+                val res = src.getTracks(limit = TRACK_PAGE_SIZE, offset = srcOffset)
+                Triple(src, srcOffset, res)
             }
         }.awaitAll()
-        val merged = batches.flatten()
+
+        val merged = mutableListOf<Track>()
+        val nextOffsets = LinkedHashMap<String, Int>()
+        val errors = mutableListOf<String>()
+
+        for ((src, srcOffset, res) in perSource) {
+            if (res.isSuccess) {
+                val batch = res.getOrDefault(emptyList()).applyOfflinePaths(offlineMap)
+                merged += batch
+                if (batch.size >= TRACK_PAGE_SIZE) {
+                    nextOffsets[src.sourceId] = srcOffset + TRACK_PAGE_SIZE
+                }
+            } else {
+                // Keep failed source at its current offset so a transient network drop never truncates or skips pages
+                nextOffsets[src.sourceId] = srcOffset
+                errors += "${src.displayName}: ${res.exceptionOrNull()?.message ?: "加载失败"}"
+            }
+        }
+
         if (merged.isNotEmpty()) {
             cacheDao?.upsertTracks(merged.map { it.toCachedEntity() })
         }
-        val hasMore = batches.any { it.size >= TRACK_PAGE_SIZE }
-        merged to hasMore
+        PagedLoadResult(
+            items = merged,
+            hasMore = nextOffsets.isNotEmpty(),
+            nextOffsetsBySource = nextOffsets,
+            errors = errors
+        )
     }
 
     suspend fun loadMoreAlbums(
@@ -256,18 +335,46 @@ class LibraryRepository(
         localEnabled: Boolean,
         sourceFilter: String,
         albumListType: AlbumListType,
-        offset: Int
-    ): Pair<List<Album>, Boolean> = coroutineScope {
+        offset: Int,
+        offsetsBySource: Map<String, Int> = emptyMap()
+    ): PagedLoadResult<Album> = coroutineScope {
         val sources = resolveSources(servers, localEnabled, sourceFilter)
-        val batches = sources.map { src ->
+        val activeSources = if (offsetsBySource.isNotEmpty()) {
+            sources.filter { it.sourceId in offsetsBySource }
+        } else {
+            sources
+        }
+        val perSource = activeSources.map { src ->
+            val srcOffset = offsetsBySource[src.sourceId] ?: offset
             async {
-                src.getAlbums(type = albumListType, size = ALBUM_PAGE_SIZE, offset = offset)
-                    .getOrDefault(emptyList())
+                val res = src.getAlbums(type = albumListType, size = ALBUM_PAGE_SIZE, offset = srcOffset)
+                Triple(src, srcOffset, res)
             }
         }.awaitAll()
-        val merged = batches.flatten()
-        val hasMore = batches.any { it.size >= ALBUM_PAGE_SIZE }
-        merged to hasMore
+
+        val merged = mutableListOf<Album>()
+        val nextOffsets = LinkedHashMap<String, Int>()
+        val errors = mutableListOf<String>()
+
+        for ((src, srcOffset, res) in perSource) {
+            if (res.isSuccess) {
+                val batch = res.getOrDefault(emptyList())
+                merged += batch
+                if (batch.size >= ALBUM_PAGE_SIZE) {
+                    nextOffsets[src.sourceId] = srcOffset + ALBUM_PAGE_SIZE
+                }
+            } else {
+                nextOffsets[src.sourceId] = srcOffset
+                errors += "${src.displayName} 专辑: ${res.exceptionOrNull()?.message ?: "加载失败"}"
+            }
+        }
+
+        PagedLoadResult(
+            items = merged,
+            hasMore = nextOffsets.isNotEmpty(),
+            nextOffsetsBySource = nextOffsets,
+            errors = errors
+        )
     }
 
     suspend fun loadOfflineOnlyLibrary(
@@ -277,6 +384,8 @@ class LibraryRepository(
         isStreamCached: (String) -> Boolean
     ): LibrarySnapshot {
         val sources = resolveSources(servers, localEnabled, sourceFilter)
+        val allowedSourceIds = sources.map { it.sourceId }.toSet()
+        val serverById = servers.associateBy { it.id }
         val offlineMap = offlineDownloadManager?.getOfflinePathMap().orEmpty()
         val localTracks = if (localEnabled &&
             (sourceFilter == AppPreferences.SOURCE_FILTER_ALL || sourceFilter == localSource.sourceId)
@@ -288,11 +397,26 @@ class LibraryRepository(
             .orEmpty()
             .map { it.toDomain(offlineMap) }
             .filter { t ->
-                t.sourceType != com.helium.musicplayer.core.model.SourceType.LOCAL &&
+                t.sourceType != SourceType.LOCAL &&
                     (t.isDownloadedOffline || isStreamCached(t.id))
             }
 
-        val combinedTracks = (localTracks + cachedRemoteTracks).distinctBy { it.id }
+        val knownIds = HashSet<String>(localTracks.size + cachedRemoteTracks.size).apply {
+            localTracks.forEach { add(it.id) }
+            cachedRemoteTracks.forEach { add(it.id) }
+        }
+
+        // Also include tracks present in offline_tracks table even if missing from truncated cached_tracks
+        val offlineTableTracks = cacheDao?.getAllOfflineTracks()
+            .orEmpty()
+            .filter { entity ->
+                entity.trackId !in knownIds &&
+                    (sourceFilter == AppPreferences.SOURCE_FILTER_ALL || entity.sourceId in allowedSourceIds) &&
+                    File(entity.localPath).exists()
+            }
+            .map { entity -> entity.toOfflineTrack(serverById[entity.sourceId]) }
+
+        val combinedTracks = (localTracks + cachedRemoteTracks + offlineTableTracks).distinctBy { it.id }
         val albumByKey = combinedTracks
             .filter { it.album.isNotBlank() }
             .groupBy { "${it.sourceId}:${it.albumId ?: it.album}" }
@@ -525,5 +649,22 @@ class LibraryRepository(
             val path = offlineMap[track.id]
             if (path != null) track.copy(offlineFilePath = path) else track
         }
+    }
+
+    private fun OfflineTrackEntity.toOfflineTrack(server: ServerConfig?): Track {
+        val ext = localPath.substringAfterLast('.', "").takeIf { it.length in 2..5 }
+        return Track(
+            id = trackId,
+            sourceId = sourceId,
+            sourceType = server?.type ?: SourceType.NAVIDROME,
+            sourceName = server?.name?.ifBlank { server.type.displayLabel } ?: "离线下载",
+            remoteId = trackId.substringAfter(':', trackId),
+            title = title,
+            artist = artist,
+            album = album,
+            suffix = ext,
+            streamUrl = "file://$localPath",
+            offlineFilePath = localPath
+        )
     }
 }

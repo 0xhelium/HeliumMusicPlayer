@@ -83,12 +83,12 @@ class HeliumWidgetProvider : AppWidgetProvider() {
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
+        val action = intent.action ?: return
+        if (action != ACTION_PLAY_PAUSE && action != ACTION_NEXT && action != ACTION_PREV) return
         val app = context.applicationContext as? HeliumApplication ?: return
-        val controller = app.container.playbackController
-        when (intent.action) {
-            ACTION_PLAY_PAUSE -> controller.togglePlayPause()
-            ACTION_NEXT -> controller.skipNext()
-            ACTION_PREV -> controller.skipPrevious()
+        val pendingResult = goAsync()
+        app.container.playbackController.handleWidgetAction(action) {
+            pendingResult.finish()
         }
     }
 }
