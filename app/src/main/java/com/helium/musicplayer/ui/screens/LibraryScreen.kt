@@ -105,7 +105,6 @@ private enum class TrackFilterOption(val label: String) {
 fun LibraryScreen(
     preferences: AppPreferences,
     libraryState: LibraryUiState,
-    moodTagBuckets: Map<String, List<Track>> = emptyMap(),
     artistAvatarMap: Map<String, String> = emptyMap(),
     currentTrackId: String?,
     isPlaying: Boolean = false,
@@ -300,13 +299,13 @@ fun LibraryScreen(
         } else {
             Box(modifier = Modifier.weight(1f)) {
                 val showAddServerAction = preferences.servers.none { it.enabled }
-                when (libraryState.selectedTab) {
-                    LibraryTab.TRACKS -> TracksListContent(
-                        tracks = libraryState.tracks,
-                        totalCount = libraryState.displayTrackCount,
-                        moodTagBuckets = moodTagBuckets,
-                        currentTrackId = currentTrackId,
-                        isPlaying = isPlaying,
+                androidx.compose.runtime.key(preferences.selectedSourceFilter) {
+                    when (libraryState.selectedTab) {
+                        LibraryTab.TRACKS -> TracksListContent(
+                            tracks = libraryState.tracks,
+                            totalCount = libraryState.displayTrackCount,
+                            currentTrackId = currentTrackId,
+                            isPlaying = isPlaying,
                         activeDownloads = activeDownloads,
                         hasMore = libraryState.hasMoreTracks,
                         isLoadingMore = libraryState.isLoadingMoreTracks,
@@ -383,6 +382,7 @@ fun LibraryScreen(
                         emptyTitle = "暂无收藏歌曲",
                         emptySubtitle = "点击红心即可收藏，本地收藏自动持久化，远程收藏同步至服务器"
                     )
+                    }
                 }
             }
         }
@@ -393,7 +393,6 @@ fun LibraryScreen(
 private fun TracksListContent(
     tracks: List<Track>,
     totalCount: Int,
-    moodTagBuckets: Map<String, List<Track>> = emptyMap(),
     currentTrackId: String?,
     isPlaying: Boolean = false,
     activeDownloads: Map<String, Float>,
@@ -415,7 +414,7 @@ private fun TracksListContent(
     onToggleStar: (Track) -> Unit,
     onAddServer: () -> Unit,
     emptyTitle: String = "曲库还是空的",
-    emptySubtitle: String = "你可以添加 Navidrome / Jellyfin / WebDAV / Google Drive 远程源，或授予本地音频权限扫描设备歌曲"
+    emptySubtitle: String = "你可以添加 Navidrome / Jellyfin / WebDAV 远程源，或授予本地音频权限扫描设备歌曲"
 ) {
     if (tracks.isEmpty()) {
         EmptyLibraryCard(
@@ -429,26 +428,19 @@ private fun TracksListContent(
 
     var sortOption by remember { mutableStateOf(TrackSortOption.DEFAULT) }
     var filterOption by remember { mutableStateOf(TrackFilterOption.ALL) }
-    var selectedMoodTag by remember { mutableStateOf<String?>(null) }
     var multiSelectMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
-    val displayedTracks = remember(tracks, sortOption, filterOption, selectedMoodTag, moodTagBuckets) {
-        val moodFiltered = if (selectedMoodTag != null) {
-            val allowedIds = moodTagBuckets[selectedMoodTag]?.map { it.id }?.toSet().orEmpty()
-            tracks.filter { it.id in allowedIds }
-        } else {
-            tracks
-        }
+    val displayedTracks = remember(tracks, sortOption, filterOption) {
         val filtered = when (filterOption) {
-            TrackFilterOption.ALL -> moodFiltered
-            TrackFilterOption.LOSSLESS -> moodFiltered.filter { t ->
+            TrackFilterOption.ALL -> tracks
+            TrackFilterOption.LOSSLESS -> tracks.filter { t ->
                 val ext = t.suffix?.lowercase().orEmpty()
                 ext in setOf("flac", "alac", "wav", "ape", "dsf", "dff") || (t.bitDepth ?: 0) >= 16
             }
-            TrackFilterOption.OFFLINE -> moodFiltered.filter { t ->
+            TrackFilterOption.OFFLINE -> tracks.filter { t ->
                 t.sourceType == SourceType.LOCAL || t.isDownloadedOffline
             }
         }
@@ -465,20 +457,17 @@ private fun TracksListContent(
         if (currentTrackId.isNullOrBlank()) -1
         else displayedTracks.indexOfFirst { it.id == currentTrackId }
     }
-    val headerItemCount = remember(enableSortAndFilter, moodTagBuckets.isNotEmpty()) {
-        (if (enableSortAndFilter) 1 else 0) +
-            (if (enableSortAndFilter && moodTagBuckets.isNotEmpty()) 1 else 0) +
-            1 // count / multiselect header row
+    val headerItemCount = remember(enableSortAndFilter) {
+        (if (enableSortAndFilter) 1 else 0) + 1 // count / multiselect header row
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 72.dp)
+            contentPadding = PaddingValues(bottom = 112.dp)
         ) {
             if (enableSortAndFilter) {
-                // Row 1: Filter & Sort pills
                 item(key = "filter_sort_row") {
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
@@ -497,32 +486,6 @@ private fun TracksListContent(
                                 selected = sortOption == opt,
                                 onClick = { sortOption = opt }
                             )
-                        }
-                    }
-                }
-                // Row 2: Dedicated AI Scene / Mood Tag pills
-                if (moodTagBuckets.isNotEmpty()) {
-                    item(key = "mood_tag_row") {
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            item(key = "lib_mood_all") {
-                                FilterPill(
-                                    label = "全部场景",
-                                    selected = selectedMoodTag == null,
-                                    onClick = { selectedMoodTag = null }
-                                )
-                            }
-                            items(moodTagBuckets.entries.toList(), key = { "lib_mood_${it.key}" }) { (tag, list) ->
-                                FilterPill(
-                                    label = "#$tag (${list.size})",
-                                    selected = selectedMoodTag == tag,
-                                    onClick = {
-                                        selectedMoodTag = if (selectedMoodTag == tag) null else tag
-                                    }
-                                )
-                            }
                         }
                     }
                 }
@@ -631,7 +594,6 @@ private fun TracksListContent(
                     ) {
                         Text(
                             text = when {
-                                selectedMoodTag != null -> "#$selectedMoodTag · ${displayedTracks.size} 首"
                                 filterOption != TrackFilterOption.ALL -> "筛选出 ${displayedTracks.size} 首歌曲"
                                 totalCount > tracks.size -> "已加载 ${tracks.size} / 共 $totalCount 首歌曲"
                                 else -> "共 ${tracks.size} 首歌曲"
@@ -687,7 +649,7 @@ private fun TracksListContent(
             }
 
             itemsIndexed(displayedTracks, key = { _, t -> t.id }) { index, track ->
-                if (hasMore && filterOption == TrackFilterOption.ALL && selectedMoodTag == null && index >= displayedTracks.lastIndex - 10) {
+                if (hasMore && filterOption == TrackFilterOption.ALL && index >= displayedTracks.lastIndex - 10) {
                     LaunchedEffect(displayedTracks.size) { onLoadMore() }
                 }
                 val isSelected = track.id in selectedIds
@@ -846,7 +808,7 @@ private fun AlbumsGridContent(
 
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
-            contentPadding = PaddingValues(14.dp),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize()
@@ -967,7 +929,7 @@ private fun ArtistsListContent(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp, end = 24.dp)
+            contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp, end = 24.dp)
         ) {
             itemsIndexed(artists, key = { _, a -> a.id }) { index, artist ->
                 val artistKey = artist.name.trim().lowercase()
@@ -1101,7 +1063,7 @@ private fun PlaylistsListContent(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(vertical = 8.dp)
+                contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp)
             ) {
                 itemsIndexed(playlists, key = { _, p -> p.id }) { index, playlist ->
                     Column(

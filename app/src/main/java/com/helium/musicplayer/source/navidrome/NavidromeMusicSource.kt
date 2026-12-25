@@ -49,21 +49,48 @@ class NavidromeMusicSource(
 
     override suspend fun getLibraryCounts(): Result<com.helium.musicplayer.core.model.LibraryCounts?> =
         runCatching {
-            val scanCount = runCatching { api.getScanStatus()?.count }.getOrNull()
-            val artists = runCatching { api.getArtists() }.getOrDefault(emptyList())
-            val playlists = runCatching { api.getPlaylists() }.getOrDefault(emptyList())
-            val albumsByArtists = artists.sumOf { it.albumCount }
-            val fallbackAlbums = if (albumsByArtists > 0) {
-                albumsByArtists
+            val restCounts = runCatching { api.fetchNavidromeRestCounts() }.getOrNull()
+            val scanCount = if ((restCounts?.tracks ?: 0) > 0) {
+                null
             } else {
-                runCatching { api.getAlbumList2(type = AlbumListType.ALPHABETICAL, size = 500).size }
-                    .getOrDefault(0)
+                runCatching { api.getScanStatus()?.count }.getOrNull()
             }
+            val exactTracks = when {
+                (restCounts?.tracks ?: 0) > 0 -> restCounts!!.tracks!!
+                (scanCount ?: 0) > 0 -> scanCount!!
+                else -> {
+                    val probed = runCatching { api.estimateTrackCountViaSearch3() }.getOrDefault(0)
+                    if (probed > 0) probed
+                    else runCatching { api.getGenres().sumOf { it.songCount } }.getOrDefault(0)
+                }
+            }
+
+            val artists = if ((restCounts?.artists ?: 0) > 0 && (restCounts?.albums ?: 0) > 0) {
+                emptyList()
+            } else {
+                runCatching { api.getArtists() }.getOrDefault(emptyList())
+            }
+            val playlists = if ((restCounts?.playlists ?: 0) > 0) {
+                emptyList()
+            } else {
+                runCatching { api.getPlaylists() }.getOrDefault(emptyList())
+            }
+
+            val exactAlbums = when {
+                (restCounts?.albums ?: 0) > 0 -> restCounts!!.albums!!
+                artists.sumOf { it.albumCount } > 0 -> artists.sumOf { it.albumCount }
+                else -> runCatching {
+                    api.getAlbumList2(type = AlbumListType.ALPHABETICAL, size = 500).size
+                }.getOrDefault(0)
+            }
+            val exactArtists = restCounts?.artists?.takeIf { it > 0 } ?: artists.size
+            val exactPlaylists = restCounts?.playlists?.takeIf { it > 0 } ?: playlists.size
+
             com.helium.musicplayer.core.model.LibraryCounts(
-                tracks = scanCount ?: 0,
-                albums = fallbackAlbums,
-                artists = artists.size,
-                playlists = playlists.size
+                tracks = exactTracks,
+                albums = exactAlbums,
+                artists = exactArtists,
+                playlists = exactPlaylists
             )
         }
 

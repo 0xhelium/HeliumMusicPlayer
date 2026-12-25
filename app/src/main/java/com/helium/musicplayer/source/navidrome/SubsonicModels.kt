@@ -29,7 +29,33 @@ data class SubsonicResponse(
     val lyrics: PlainLyricsDto? = null,
     val lyricsList: LyricsListDto? = null,
     val scanStatus: ScanStatusDto? = null,
-    val similarSongs2: SimilarSongs2Dto? = null
+    val similarSongs2: SimilarSongs2Dto? = null,
+    val genres: GenresDto? = null
+)
+
+@Serializable
+data class GenresDto(
+    val genre: List<GenreDto> = emptyList()
+)
+
+@Serializable
+data class GenreDto(
+    val songCount: Int = 0,
+    val albumCount: Int = 0,
+    val value: String = ""
+)
+
+@Serializable
+data class NavidromeLoginResponse(
+    val token: String = "",
+    val username: String = ""
+)
+
+data class NavidromeRestCounts(
+    val tracks: Int? = null,
+    val albums: Int? = null,
+    val artists: Int? = null,
+    val playlists: Int? = null
 )
 
 @Serializable

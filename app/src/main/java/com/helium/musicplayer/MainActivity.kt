@@ -6,7 +6,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import com.helium.musicplayer.source.googledrive.GoogleDriveOAuthHelper
 import com.helium.musicplayer.ui.HeliumApp
 import com.helium.musicplayer.ui.HeliumViewModel
 
@@ -18,7 +17,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        GoogleDriveOAuthHelper.onRedirectUri(intent?.data)
         enableEdgeToEdge()
         setContent {
             HeliumApp(viewModel = viewModel)
@@ -28,6 +26,5 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        GoogleDriveOAuthHelper.onRedirectUri(intent.data)
     }
 }

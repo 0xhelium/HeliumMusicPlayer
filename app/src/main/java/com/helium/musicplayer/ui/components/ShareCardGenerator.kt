@@ -385,16 +385,17 @@ fun LyricPosterSheet(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val safeActive = initialActiveIndex.coerceIn(0, (lines.size - 1).coerceAtLeast(0))
-    val initialSelected = remember(track.id, safeActive) {
-        if (lines.isNotEmpty()) setOf(safeActive) else emptySet()
+    val initialActiveSnapshot = remember(track.id) {
+        initialActiveIndex.coerceIn(0, (lines.size - 1).coerceAtLeast(0))
     }
-    var selectedIndices by remember(track.id, safeActive) { mutableStateOf(initialSelected) }
+    var selectedIndices by remember(track.id) {
+        mutableStateOf(if (lines.isNotEmpty()) setOf(initialActiveSnapshot) else emptySet())
+    }
     var darkCard by remember { mutableStateOf(false) }
     val accentColor = SaltTheme.colors.highlight
     val accentInt = accentColor.toArgb()
     val listState = androidx.compose.foundation.lazy.rememberLazyListState(
-        initialFirstVisibleItemIndex = (safeActive - 1).coerceAtLeast(0)
+        initialFirstVisibleItemIndex = (initialActiveSnapshot - 1).coerceAtLeast(0)
     )
 
     ModalBottomSheet(
@@ -542,7 +543,7 @@ fun LyricPosterSheet(
             ) {
                 itemsIndexed(lines) { idx, line ->
                     val checked = idx in selectedIndices
-                    val isCurrentLine = idx == safeActive
+                    val isCurrentLine = idx == initialActiveSnapshot
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

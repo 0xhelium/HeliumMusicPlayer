@@ -222,6 +222,8 @@ class SubsonicApiClientTest {
 
     @Test
     fun `getLibraryCounts fetches exact Navidrome track, album, artist, and playlist totals`() = runTest {
+        // Non-Navidrome Subsonic servers return 404 on /auth/login and fall back to getScanStatus
+        server.enqueue(MockResponse().setResponseCode(404))
         server.enqueue(
             MockResponse().setBody(
                 """{"subsonic-response":{"status":"ok","scanStatus":{"scanning":false,"count":601,"folderCount":213}}}"""

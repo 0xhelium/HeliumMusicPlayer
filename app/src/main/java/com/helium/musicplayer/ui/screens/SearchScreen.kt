@@ -59,6 +59,7 @@ fun SearchScreen(
     searchHistory: List<String> = emptyList(),
     artistAvatarMap: Map<String, String> = emptyMap(),
     currentTrackId: String?,
+    isPlaying: Boolean = false,
     activeDownloads: Map<String, Float>,
     onBack: () -> Unit = {},
     onQueryChange: (String) -> Unit,
@@ -255,7 +256,7 @@ fun SearchScreen(
             else -> {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 24.dp)
+                    contentPadding = PaddingValues(bottom = 96.dp)
                 ) {
                     if (state.result.tracks.isNotEmpty()) {
                         item { ItemOuterTitle(text = "歌曲 (${state.result.tracks.size})") }
@@ -268,6 +269,7 @@ fun SearchScreen(
                                 TrackRow(
                                     track = track,
                                     isCurrent = track.id == currentTrackId,
+                                    isPlaying = isPlaying,
                                     downloadProgress = activeDownloads[track.id],
                                     onClick = { onPlayTracks(state.result.tracks, index) },
                                     onToggleStar = { onToggleStar(track) },

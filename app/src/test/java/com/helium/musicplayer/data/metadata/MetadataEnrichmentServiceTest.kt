@@ -17,16 +17,16 @@ import org.junit.Test
 class MetadataEnrichmentServiceTest {
 
     private fun sampleTrack() = Track(
-        id = "gdrive:1",
-        sourceId = "gdrive",
-        sourceType = SourceType.GOOGLE_DRIVE,
-        sourceName = "Google Drive",
+        id = "nav:1",
+        sourceId = "nav",
+        sourceType = SourceType.NAVIDROME,
+        sourceName = "Navidrome",
         remoteId = "1",
         title = "晴天",
         artist = "周杰伦",
         album = "叶惠美",
         durationMs = 269_000L,
-        streamUrl = "https://www.googleapis.com/drive/v3/files/1?alt=media"
+        streamUrl = "https://music.example.com/rest/stream?id=1"
     )
 
     @Test

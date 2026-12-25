@@ -378,6 +378,15 @@ class PlaybackController(
         }
     }
 
+    fun pause() {
+        val mc = controller ?: return
+        fadeJob?.cancel()
+        if (mc.isPlaying) {
+            mc.pause()
+            mc.volume = baseLinearVolume
+        }
+    }
+
     fun togglePlayPause() {
         val mc = controller ?: return
         fadeJob?.cancel()
@@ -894,6 +903,9 @@ class PlaybackController(
     }
 
     private fun schedulePersistSnapshot() {
+        if (vivoOriginOsCardEnabled) {
+            HeliumPlaybackService.notifyVivoQueueChanged(activeQueue.size)
+        }
         persistJob?.cancel()
         persistJob = scope.launch(Dispatchers.IO) {
             delay(500L)
@@ -1149,17 +1161,24 @@ class PlaybackController(
         val track = _state.value.currentTrack ?: return
         val currentIdx = mc.currentMediaItemIndex
         val currentItem = mc.currentMediaItem ?: return
+        val wholeLrc = VivoOriginOsCard.formatLyricsAsLrc(_state.value.lyrics)
         val updatedExtras = android.os.Bundle().apply {
             currentItem.mediaMetadata.extras?.let { putAll(it) }
             if (vivoOriginOsCardEnabled) {
                 VivoOriginOsCard.applyMetadataExtras(this, mc.shuffleModeEnabled, mc.repeatMode)
+                if (!wholeLrc.isNullOrBlank()) {
+                    putString(VivoOriginOsCard.KEY_UCAR_LYRICS_WHOLE, wholeLrc)
+                }
             } else {
                 remove(VivoOriginOsCard.KEY_SUPPORT_EVENT)
                 remove(VivoOriginOsCard.KEY_LOOP_MODE)
+                remove(VivoOriginOsCard.KEY_UCAR_LYRICS_WHOLE)
             }
         }
         val updatedMeta = currentItem.mediaMetadata.buildUpon()
             .setUserRating(androidx.media3.common.HeartRating(track.isStarred))
+            .setOverallRating(androidx.media3.common.HeartRating(track.isStarred))
+            .setDurationMs(track.durationMs.takeIf { it > 0L })
             .setExtras(updatedExtras)
             .build()
         runCatching {
@@ -1180,6 +1199,9 @@ class PlaybackController(
         val track = stateVal.currentTrack ?: return
         val lrc = VivoOriginOsCard.formatLyricsAsLrc(stateVal.lyrics) ?: return
         lastVivoLyricsPushMs = now
+        if (force) {
+            refreshVivoSessionMetadata()
+        }
         HeliumPlaybackService.pushVivoLyrics(track.id, lrc)
     }
 
@@ -1201,6 +1223,11 @@ class PlaybackController(
             .setSubtitle(artist)
             .setAlbumTitle(album)
             .setUserRating(androidx.media3.common.HeartRating(isStarred))
+            .setOverallRating(androidx.media3.common.HeartRating(isStarred))
+            .setDurationMs(durationMs.takeIf { it > 0L })
+            .setIsBrowsable(false)
+            .setIsPlayable(true)
+            .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
             .setExtras(extras)
         coverArtUrl?.let { url ->
             runCatching { Uri.parse(url) }.getOrNull()?.let { metadataBuilder.setArtworkUri(it) }

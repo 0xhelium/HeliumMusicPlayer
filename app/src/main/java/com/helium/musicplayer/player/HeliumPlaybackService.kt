@@ -56,14 +56,38 @@ class HeliumPlaybackService : MediaLibraryService() {
         private var activeSessionRef: WeakReference<MediaLibrarySession>? = null
 
         /**
-         * Pushes whole-song LRC lyrics to vivo / iQOO OriginOS「原子随身听」and「原子岛」via MediaSession extras.
+         * Pushes whole-song LRC lyrics to vivo / iQOO OriginOS「原子随身听」and「原子岛」via MediaSession extras,
+         * incrementally merging existing sessionExtras (matching SaltPlayer 13.1.0 behavior).
          */
         fun pushVivoLyrics(mediaId: String, lrc: String) {
             if (mediaId.isBlank() || lrc.isBlank()) return
             val session = activeSessionRef?.get() ?: return
-            val extras = VivoOriginOsCard.lyricsExtras(mediaId, lrc)
             mainHandler.post {
-                runCatching { session.setSessionExtras(extras) }
+                runCatching {
+                    val activeMediaId = session.player.currentMediaItem?.mediaId
+                        ?.takeIf { it.isNotBlank() }
+                        ?: mediaId
+                    val merged = Bundle(session.sessionExtras).apply {
+                        putAll(VivoOriginOsCard.lyricsExtras(activeMediaId, lrc))
+                    }
+                    session.setSessionExtras(merged)
+                }
+            }
+        }
+
+        /**
+         * Notifies vivo「原子随身听」that the current playback queue changed so its playlist drawer refreshes.
+         */
+        fun notifyVivoQueueChanged(itemCount: Int) {
+            val session = activeSessionRef?.get() ?: return
+            mainHandler.post {
+                runCatching {
+                    session.notifyChildrenChanged(
+                        VivoOriginOsCard.LIST_CURRENT,
+                        itemCount.coerceAtLeast(0),
+                        null
+                    )
+                }
             }
         }
     }
@@ -80,7 +104,7 @@ class HeliumPlaybackService : MediaLibraryService() {
         super.onCreate()
         val app = application as HeliumApplication
         val okHttpFactory = OkHttpDataSource.Factory(app.container.httpClient)
-            .setUserAgent("HeliumMusicPlayer/0.6.1")
+            .setUserAgent("HeliumMusicPlayer/0.8.0")
         val upstreamFactory = DefaultDataSource.Factory(this, okHttpFactory)
         val cacheDataSourceFactory = CacheDataSource.Factory()
             .setCache(app.container.audioCacheManager.getOrCreateCache())
@@ -438,6 +462,8 @@ class HeliumPlaybackService : MediaLibraryService() {
             .setSubtitle(artist)
             .setAlbumTitle(album)
             .setUserRating(HeartRating(isStarred))
+            .setOverallRating(HeartRating(isStarred))
+            .setDurationMs(durationMs.takeIf { it > 0L })
             .setIsBrowsable(false)
             .setIsPlayable(true)
             .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
