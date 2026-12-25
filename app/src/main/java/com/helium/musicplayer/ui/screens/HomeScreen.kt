@@ -728,24 +728,35 @@ private fun HeroStatBlock(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val countText = count.toString()
+    val numberFontSize = when {
+        countText.length >= 6 -> 13.sp
+        countText.length == 5 -> 15.sp
+        countText.length == 4 -> 17.sp
+        else -> 20.sp
+    }
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(6.dp))
             .background(Color.White.copy(alpha = 0.94f))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .padding(horizontal = 6.dp, vertical = 8.dp)
     ) {
         Text(
-            text = count.toString(),
+            text = countText,
             color = accent,
-            fontSize = 20.sp,
+            fontSize = numberFontSize,
+            letterSpacing = if (countText.length >= 5) (-0.5).sp else 0.sp,
             fontWeight = FontWeight.Bold,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Visible
         )
         Text(
             text = label,
             color = Color(0xFF6B6559),
-            fontSize = 11.sp
+            fontSize = 11.sp,
+            maxLines = 1
         )
     }
 }

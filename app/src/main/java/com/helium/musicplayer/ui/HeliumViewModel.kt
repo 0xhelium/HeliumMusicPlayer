@@ -343,15 +343,14 @@ class HeliumViewModel(
     }
 
     fun selectSourceFilter(sourceId: String) {
-        // Switching to a different single music source pauses playback while preserving current progress
+        // Switching to a different single music source stops and clears current playback cleanly
         val currentTrack = playbackState.value.currentTrack
         if (
             sourceId != AppPreferences.SOURCE_FILTER_ALL &&
             currentTrack != null &&
-            currentTrack.sourceId != sourceId &&
-            playbackState.value.isPlaying
+            currentTrack.sourceId != sourceId
         ) {
-            playbackController.pause()
+            playbackController.clearQueue()
         }
         viewModelScope.launch {
             configStore.setSelectedSourceFilter(sourceId)

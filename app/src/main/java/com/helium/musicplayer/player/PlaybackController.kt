@@ -361,10 +361,41 @@ class PlaybackController(
     }
 
     fun clearQueue() {
-        val mc = controller ?: return
+        fadeJob?.cancel()
+        lyricsJob?.cancel()
+        coverEnrichJob?.cancel()
+        translateJob?.cancel()
+        autoplayJob?.cancel()
         activeQueue = emptyList()
-        mc.clearMediaItems()
-        syncFromPlayer(mc)
+        loadedLyricsTrackId = null
+        scrobbledTrackId = null
+        recordedHistoryTrackId = null
+        prefetchedForTrackId = null
+        autoplayTriggeredForTrackId = null
+        lastPushedBtLyric = null
+        controller?.let { mc ->
+            mc.stop()
+            mc.clearMediaItems()
+            mc.volume = baseLinearVolume
+            syncFromPlayer(mc)
+        }
+        _state.update {
+            it.copy(
+                currentTrack = null,
+                queue = emptyList(),
+                currentIndex = 0,
+                isPlaying = false,
+                isBuffering = false,
+                positionMs = 0L,
+                durationMs = 0L,
+                lyrics = null,
+                isLoadingLyrics = false,
+                isTranslatingLyrics = false,
+                hasAiTranslation = false,
+                lyricOffsetMs = 0L,
+                errorMessage = null
+            )
+        }
         schedulePersistSnapshot()
     }
 
