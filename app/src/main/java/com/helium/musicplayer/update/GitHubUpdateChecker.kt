@@ -75,7 +75,7 @@ object SemVerComparator {
 class GitHubUpdateChecker(
     private val httpClient: OkHttpClient,
     private val repoOwner: String = "0xhelium",
-    private val repoName: String = "HeliumMusicPlayer",
+    private val repoName: String = "helium-music-player",
     private val apiBaseUrl: String = "https://api.github.com"
 ) {
     private val json = Json {

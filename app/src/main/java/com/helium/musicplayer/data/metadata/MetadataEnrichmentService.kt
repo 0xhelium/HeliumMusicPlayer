@@ -176,7 +176,7 @@ class MetadataEnrichmentService(
     private val lastFmBaseUrl: String = "https://ws.audioscrobbler.com"
 ) {
     companion object {
-        private const val USER_AGENT = "HeliumMusicPlayer/0.7.0 (https://github.com/0xhelium/HeliumMusicPlayer)"
+        private const val USER_AGENT = "HeliumMusicPlayer/0.8.2 (https://github.com/0xhelium/helium-music-player)"
 
         /**
          * Returns true when the lyrics are already predominantly Chinese (and contain no Japanese kana
